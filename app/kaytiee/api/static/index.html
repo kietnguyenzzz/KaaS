@@ -1,0 +1,939 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#090a0d">
+  <title>KaaS — AI Creative Studio</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+  <link rel="alternate icon" href="/favicon.ico" sizes="32x32">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div id="sidebarBackdrop" class="sidebar-backdrop" hidden></div>
+
+  <!-- Compact Dark Sidebar (7 Destinations) -->
+  <aside id="sidebar" class="sidebar" aria-label="Điều hướng chính">
+    <div class="sidebar-top">
+      <a href="#home" class="brand" data-nav="home">
+        <svg viewBox="0 0 64 64" width="32" height="32" fill="none" aria-hidden="true">
+          <rect width="64" height="64" rx="14" fill="#6366f1" />
+          <path d="M18 16h7.5v13.2L37.8 16h9.4L33.4 30.8 48 48h-9.4L27.5 34.4 25.5 36.5V48H18V16z" fill="#ffffff" />
+          <circle cx="48.5" cy="17.5" r="4.5" fill="#22d3ee" />
+        </svg>
+        <div class="brand-text">
+          <strong>KaaS</strong>
+          <span>AI Creative Studio</span>
+        </div>
+      </a>
+      <button id="closeSidebarBtn" class="icon-btn sidebar-close" type="button" aria-label="Đóng menu">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+
+    <div class="sidebar-search-wrap">
+      <div class="search-field">
+        <svg class="ico ico-sm search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <input id="sidebarQuickSearch" type="text" placeholder="Tìm dự án nhanh..." aria-label="Tìm dự án nhanh">
+        <button type="button" class="search-clear" data-clear-input="sidebarQuickSearch" aria-label="Xóa tìm kiếm" hidden>
+          <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="nav-section-label">Production</div>
+    <nav class="sidebar-nav">
+      <a href="#home" class="nav-link active" data-nav="home">
+        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+        <span>Trang chủ</span>
+      </a>
+      <a href="#create" class="nav-link" data-nav="create">
+        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></svg>
+        <span>Tạo video</span>
+      </a>
+      <a href="#projects" class="nav-link" data-nav="projects">
+        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
+        <span>Dự án</span>
+        <span id="navBadgeProjects" class="nav-badge" hidden>0</span>
+      </a>
+      <a href="#references" class="nav-link" data-nav="references">
+        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M7 3v18M17 3v18M3 12h18"/></svg>
+        <span>Thư viện tham chiếu</span>
+        <span id="navBadgeRefs" class="nav-badge" hidden>0</span>
+      </a>
+      <a href="#assets" class="nav-link" data-nav="assets">
+        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/></svg>
+        <span>Tài nguyên</span>
+      </a>
+      <a href="#review" class="nav-link" data-nav="review">
+        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+        <span>Duyệt &amp; Xuất bản</span>
+        <span id="navBadgeReview" class="nav-badge nav-badge-warn" hidden>0</span>
+      </a>
+
+      <div class="nav-section-label" style="padding-left:6px; margin-top:6px;">System</div>
+      <a href="#settings" class="nav-link" data-nav="settings">
+        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
+        <span>Cài đặt BYOK</span>
+      </a>
+    </nav>
+
+    <div class="sidebar-footer">
+      <div class="engine-card">
+        <div class="engine-row">
+          <span id="engineDot" class="status-dot dot-ok" aria-hidden="true"></span>
+          <span id="engineTitle">Local Studio Online</span>
+        </div>
+        <div id="engineMeta" class="engine-meta">Đang kiểm tra cấu hình...</div>
+      </div>
+      <div class="sidebar-theme-row">
+        <button id="themeToggleBtn" class="sidebar-mini-btn" type="button" title="Đổi giao diện Tối / Sáng">
+          <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <span id="themeToggleLabel">Tối / Sáng</span>
+        </button>
+        <button id="refreshAllBtn" class="sidebar-mini-btn" type="button" title="Đồng bộ dữ liệu từ backend">
+          <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+          <span>Làm mới</span>
+        </button>
+      </div>
+    </div>
+  </aside>
+
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="topbar-left">
+        <button id="openSidebarBtn" class="icon-btn mobile-menu-btn" type="button" aria-label="Mở menu">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <div>
+          <p id="topbarGreeting" class="topbar-greeting">KAAS STUDIO</p>
+          <h1 id="topbarTitle" class="topbar-title">Trang chủ</h1>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <a href="#settings" id="providerStatusPill" class="pill" data-nav="settings" style="text-decoration:none;">
+          <span class="status-dot dot-muted" aria-hidden="true"></span>
+          <span>BYOK: Đang tải...</span>
+        </a>
+        <a href="#create" class="btn btn-primary btn-sm" data-nav="create">
+          <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+          <span>Tạo video</span>
+        </a>
+      </div>
+    </header>
+
+    <main class="main-content">
+      <!-- ==================== HOME ==================== -->
+      <section id="view-home" class="view">
+        <div id="homeProviderWarning" class="banner banner-warn" hidden>
+          <div>
+            <strong>Chưa cấu hình API Key AI (BYOK):</strong>
+            Bạn vẫn có thể dùng chế độ Offline Preview miễn phí hoặc thêm Gemini API Key riêng của bạn trong Cài đặt BYOK.
+          </div>
+          <a href="#settings" class="btn btn-primary btn-sm" data-nav="settings">Cài đặt BYOK</a>
+        </div>
+
+        <div class="hero-banner">
+          <div>
+            <div class="hero-eyebrow">
+              <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+              <span>KaaS AI CREATIVE STUDIO</span>
+            </div>
+            <h2>Biến ý tưởng thành video đáng xem.</h2>
+            <p>Tạo video kể chuyện hoạt hình, video faceless và nội dung quảng bá sản phẩm trong một không gian sản xuất AI chuyên nghiệp dùng chính API Key (BYOK) của bạn.</p>
+            <div class="hero-actions">
+              <button id="homeStartCreateBtn" class="btn btn-primary btn-lg" type="button">Tạo video mới</button>
+              <a href="#projects" class="btn btn-secondary btn-lg" data-nav="projects">Khám phá dự án</a>
+            </div>
+          </div>
+
+          <div class="hero-visual" aria-hidden="true">
+            <div class="hero-viewport">
+              <div class="hero-vp-top">
+                <span>TIMELINE · 9:16 / 16:9</span>
+                <span>24 FPS · H.264</span>
+              </div>
+              <div class="hero-vp-scenes">
+                <div class="hero-vp-scene active">01 Hook</div>
+                <div class="hero-vp-scene">02 Story</div>
+                <div class="hero-vp-scene">03 Climax</div>
+              </div>
+            </div>
+            <div class="hero-tracks">
+              <div class="hero-track-row">
+                <span>VIDEO</span>
+                <div class="hero-track-bar">
+                  <div class="hero-seg hero-seg-v" style="width:28%;"></div>
+                  <div class="hero-seg hero-seg-v" style="width:40%;"></div>
+                  <div class="hero-seg hero-seg-v" style="width:26%;"></div>
+                </div>
+              </div>
+              <div class="hero-track-row">
+                <span>VOICE</span>
+                <div class="hero-track-bar">
+                  <div class="hero-seg hero-seg-a" style="width:88%;"></div>
+                </div>
+              </div>
+              <div class="hero-track-row">
+                <span>SUBS</span>
+                <div class="hero-track-bar">
+                  <div class="hero-seg hero-seg-s" style="width:24%;"></div>
+                  <div class="hero-seg hero-seg-s" style="width:34%;"></div>
+                  <div class="hero-seg hero-seg-s" style="width:28%;"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="grid-3" style="margin-bottom:18px;">
+          <button class="path-card" type="button" data-quick-create="storytelling">
+            <span class="pill pill-brand" style="align-self:flex-start;">Storytelling &amp; Hoạt hình</span>
+            <h3>Kể chuyện &amp; Hoạt hình 2D</h3>
+            <p>Stickman, Hoạt hình 2D, Kinh dị, Bí ẩn, Giáo dục với thời lượng tùy chỉnh (15s – 10 phút) và nhân vật đồng nhất.</p>
+            <span class="path-cta">Mở Studio Storytelling →</span>
+          </button>
+          <button class="path-card" type="button" data-quick-create="affiliate">
+            <span class="pill pill-success" style="align-self:flex-start;">Affiliate Video</span>
+            <h3>Video quảng bá sản phẩm</h3>
+            <p>Trích xuất bằng chứng từ URL sản phẩm, kiểm soát nguồn dữ kiện trung thực, tạo kịch bản đa nền tảng.</p>
+            <span class="path-cta">Mở Studio Affiliate →</span>
+          </button>
+          <button class="path-card" type="button" data-nav="references">
+            <span class="pill pill-cyan" style="align-self:flex-start;">Reference Intelligence</span>
+            <h3>Học phong cách từ Video mẫu</h3>
+            <p>Tải lên video tham chiếu để trích xuất nhịp dựng, bảng màu, ánh sáng thành Style Profile tái sử dụng.</p>
+            <span class="path-cta">Mở Thư viện tham chiếu →</span>
+          </button>
+        </div>
+
+        <div class="grid-4" style="margin-bottom:18px;">
+          <div class="stat-card">
+            <div class="stat-label">Dự án &amp; Storyboard</div>
+            <div id="statTotalProjects" class="stat-value">0</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">Style Profiles</div>
+            <div id="statStyleProfiles" class="stat-value">0</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">Đang chờ duyệt</div>
+            <div id="statPendingReview" class="stat-value">0</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">Video đã xuất</div>
+            <div id="statCompletedRenders" class="stat-value">0</div>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3 class="card-title">Dự án gần đây</h3>
+                <p class="card-desc">Dữ liệu thật từ không gian làm việc</p>
+              </div>
+              <a href="#projects" class="btn btn-secondary btn-sm" data-nav="projects">Tất cả</a>
+            </div>
+            <div id="homeRecentProjects" class="list-stack"></div>
+          </div>
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3 class="card-title">Render &amp; Video gần đây</h3>
+                <p class="card-desc">Hàng đợi SQLite bền vững</p>
+              </div>
+              <a href="#review" class="btn btn-secondary btn-sm" data-nav="review">Hàng đợi</a>
+            </div>
+            <div id="homeRecentRenders" class="list-stack"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== CREATE STUDIO ==================== -->
+      <section id="view-create" class="view" hidden>
+        <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; margin-bottom:18px;">
+          <div>
+            <h2 style="margin:0; font-size:20px; font-weight:800;">Create Studio</h2>
+            <p class="card-desc">Chọn luồng, nhập ý tưởng, đặt thời lượng mục tiêu và áp dụng Style Profile.</p>
+          </div>
+          <div class="segmented-track" role="tablist">
+            <button id="chooseStorytellingBtn" class="seg-btn active" type="button">Storytelling &amp; 2D</button>
+            <button id="chooseAffiliateBtn" class="seg-btn" type="button">Video Affiliate</button>
+          </div>
+        </div>
+
+        <!-- Storytelling Workspace -->
+        <div id="createStorytellingPane">
+          <form id="storyCreateForm" class="workspace-split">
+            <div class="card">
+              <div class="card-header" style="margin-bottom:12px;">
+                <label for="storyTopic" style="font-size:14px; color:var(--text);">1. Ý tưởng / Chủ đề câu chuyện *</label>
+                <span class="pill pill-brand">Storytelling</span>
+              </div>
+
+              <input id="storyTopic" type="text" required placeholder="VD: Tại sao giấc ngủ sâu quyết định hiệu suất làm việc mỗi ngày?" style="margin-bottom:12px; font-weight:600;">
+
+              <label for="storyNotes" style="display:block; margin-bottom:5px;">Mô tả chi tiết / Bối cảnh / Thông điệp (tùy chọn)</label>
+              <textarea id="storyNotes" class="editor-textarea-main" placeholder="Đối tượng khán giả, tông cảm xúc (kinh dị, bí ẩn, hài hước, giáo dục), tình tiết muốn nhấn mạnh..."></textarea>
+
+              <div class="editor-footer-bar">
+                <span id="storyCharCount">0 ký tự</span>
+                <button id="clearStoryBtn" class="btn btn-ghost btn-sm" type="button">Xóa nội dung</button>
+              </div>
+
+              <div class="chip-row">
+                <button class="idea-chip" type="button" data-story-sample="3 thói quen buổi sáng giúp tập trung gấp đôi">3 thói quen buổi sáng</button>
+                <button class="idea-chip" type="button" data-story-sample="Vì sao bộ não thích trì hoãn và cách vượt qua trong 5 phút">Tâm lý trì hoãn</button>
+                <button class="idea-chip" type="button" data-story-sample="Căn phòng số 404 và chiếc đèn bàn tự bật lúc nửa đêm">Truyện ngắn bí ẩn</button>
+              </div>
+
+              <!-- Real Duration Control -->
+              <div class="duration-box">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+                  <label for="storyDurationInput" style="color:var(--text);">2. Thời lượng mục tiêu (Target Duration)</label>
+                  <span id="storyDurationBadge" class="pill pill-cyan">30 giây (Short-form)</span>
+                </div>
+                <div class="duration-presets" id="storyDurationPresets">
+                  <button type="button" class="dur-pill" data-dur="15">15s</button>
+                  <button type="button" class="dur-pill active" data-dur="30">30s</button>
+                  <button type="button" class="dur-pill" data-dur="45">45s</button>
+                  <button type="button" class="dur-pill" data-dur="60">60s</button>
+                  <button type="button" class="dur-pill" data-dur="90">90s</button>
+                  <button type="button" class="dur-pill" data-dur="180">3m</button>
+                  <button type="button" class="dur-pill" data-dur="300">5m</button>
+                  <button type="button" class="dur-pill" data-dur="480">8m</button>
+                  <button type="button" class="dur-pill" data-dur="600">10m</button>
+                </div>
+                <div class="form-grid">
+                  <div class="field">
+                    <label for="storyDurationInput">Tùy chỉnh (giây, 10–600s)</label>
+                    <input id="storyDurationInput" type="number" min="10" max="600" step="1" value="30">
+                  </div>
+                  <div class="field">
+                    <label for="storyAspect">Tỉ lệ khung hình</label>
+                    <select id="storyAspect">
+                      <option value="9:16">9:16 Dọc (Shorts/TikTok/Reels)</option>
+                      <option value="16:9">16:9 Ngang (YouTube)</option>
+                      <option value="1:1">1:1 Vuông (Feed)</option>
+                    </select>
+                  </div>
+                </div>
+                <div id="storyDurationEstimate" class="duration-estimate-strip">
+                  <span>Số cảnh dự kiến: <strong id="estScenes">—</strong></span>
+                  <span>Độ dài lời thoại: <strong id="estWords">—</strong></span>
+                  <span>Sai số cho phép: <strong id="estTol">—</strong></span>
+                </div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header" style="margin-bottom:14px;">
+                <div>
+                  <h3 class="card-title">3. Phong cách, Nhân vật &amp; Chế độ xuất</h3>
+                  <p class="card-desc">Áp dụng Style Profile từ Reference Library hoặc phong cách sẵn có</p>
+                </div>
+              </div>
+
+              <div class="form-grid">
+                <div class="field field-full">
+                  <label for="storyStyleProfile">Reference Style Profile (tùy chọn)</label>
+                  <select id="storyStyleProfile">
+                    <option value="">— Không dùng Style Profile tham chiếu —</option>
+                  </select>
+                </div>
+
+                <div class="field">
+                  <label for="storyStyle">Phong cách nền</label>
+                  <select id="storyStyle">
+                    <option value="stickman_explainer">Stickman Explainer</option>
+                    <option value="stickman_storytelling">Stickman Storytelling</option>
+                    <option value="2d_cartoon">Hoạt hình 2D (Cartoon)</option>
+                    <option value="general_explainer">Faceless Explainer</option>
+                    <option value="product_ad">Quảng cáo có nhân vật</option>
+                    <option value="custom">Tùy chỉnh</option>
+                  </select>
+                </div>
+
+                <div class="field">
+                  <label for="storyLanguage">Ngôn ngữ</label>
+                  <select id="storyLanguage">
+                    <option value="vi">Tiếng Việt</option>
+                    <option value="en">English</option>
+                  </select>
+                </div>
+
+                <div class="field field-full">
+                  <label for="storyCharacter">Nhân vật chính</label>
+                  <select id="storyCharacter"></select>
+                  <div id="storyCharMiniPreview" class="char-mini-preview" hidden>
+                    <img id="storyCharMiniImg" alt="Xem trước nhân vật">
+                    <div>
+                      <strong id="storyCharMiniName" style="font-size:13px;"></strong>
+                      <div id="storyCharMiniMeta" class="help-text"></div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="field field-full">
+                  <label for="storyVoice">Giọng đọc (Voice Profile)</label>
+                  <select id="storyVoice"></select>
+                </div>
+
+                <div class="field field-full">
+                  <label for="storyRenderMode">Chế độ chuyển động &amp; Chất lượng</label>
+                  <select id="storyRenderMode">
+                    <option value="vector">Offline Preview — Vector Animation (SVG 24fps, miễn phí)</option>
+                    <option value="keyframe_motion">AI Production — Keyframe Motion (Ảnh 2D + Camera Zoom/Pan)</option>
+                    <option value="omni_video">AI Production — Gemini Omni Video (Hoạt hình AI thật, tốn quota)</option>
+                  </select>
+                </div>
+              </div>
+
+              <details class="advanced-box">
+                <summary>Cài đặt nâng cao (Provider, FPS, Hook Banner, Live AI)</summary>
+                <div class="form-grid">
+                  <div class="field">
+                    <label for="storyProvider">AI Provider tạo Storyboard</label>
+                    <select id="storyProvider">
+                      <option value="">Mặc định hệ thống</option>
+                      <option value="gemini">Google Gemini (BYOK)</option>
+                      <option value="mock">Offline Mock (Demo kỹ thuật)</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="storyFps">FPS</label>
+                    <select id="storyFps">
+                      <option value="24" selected>24 fps</option>
+                      <option value="30">30 fps</option>
+                    </select>
+                  </div>
+                  <div class="field field-full">
+                    <label for="storyHookBanner">Hook Banner chữ lớn phía trên (tùy chọn)</label>
+                    <input id="storyHookBanner" type="text" placeholder="VD: BÍ MẬT 90% NGƯỜI BỎ QUA">
+                  </div>
+                  <div class="field field-full">
+                    <label for="storyLiveGemini">Gọi Gemini Image/Video thật khi Render</label>
+                    <select id="storyLiveGemini">
+                      <option value="false">Không (Offline Preview an toàn, không tốn quota)</option>
+                      <option value="true">Có (AI Production — dùng quota BYOK Gemini)</option>
+                    </select>
+                  </div>
+                </div>
+              </details>
+
+              <div class="cta-proportional-row">
+                <a href="#references" class="btn btn-secondary" data-nav="references">Style Profile</a>
+                <button id="storyGenerateBtn" class="btn btn-primary btn-lg" type="submit">1. Tạo Kế hoạch &amp; Storyboard</button>
+              </div>
+            </div>
+          </form>
+
+          <div id="storyPlanResult" class="card" style="margin-top:18px;" hidden>
+            <div class="card-header">
+              <div>
+                <h4 id="storyPlanTitle" class="card-title">Kế hoạch sản xuất</h4>
+                <p id="storyPlanMeta" class="card-desc"></p>
+              </div>
+              <button id="storyApproveAndRenderBtn" class="btn btn-success btn-lg" type="button">2. Duyệt &amp; Render Video</button>
+            </div>
+            <div id="storyScenesList" class="list-stack"></div>
+          </div>
+        </div>
+
+        <!-- Affiliate Workspace -->
+        <div id="createAffiliatePane" hidden>
+          <form id="affiliateCreateForm" class="workspace-split">
+            <div class="card">
+              <div class="card-header" style="margin-bottom:12px;">
+                <label for="affProductName" style="font-size:14px; color:var(--text);">Thông tin sản phẩm *</label>
+                <span class="pill pill-success">Anti-Hallucination Guard</span>
+              </div>
+
+              <div class="field" style="margin-bottom:12px;">
+                <label for="affSavedProduct">Chọn nhanh từ Thư viện sản phẩm</label>
+                <select id="affSavedProduct">
+                  <option value="">— Nhập sản phẩm mới bên dưới —</option>
+                </select>
+              </div>
+
+              <div class="form-grid" style="margin-bottom:12px;">
+                <div class="field">
+                  <label for="affProductName">Tên sản phẩm *</label>
+                  <input id="affProductName" type="text" required placeholder="VD: Bàn phím cơ Keychron K2">
+                </div>
+                <div class="field">
+                  <label for="affProductUrl">Link sản phẩm công khai (tùy chọn)</label>
+                  <input id="affProductUrl" type="url" placeholder="https://example.com/product">
+                </div>
+              </div>
+
+              <label for="affNotes" style="display:block; margin-bottom:5px;">Thông tin thực tế đã kiểm chứng / Ghi chú sản phẩm</label>
+              <textarea id="affNotes" class="editor-textarea-main" placeholder="Thông số thật, điểm mạnh đã kiểm chứng. KaaS luôn tách biệt dữ kiện xác minh và nội dung sáng tạo..."></textarea>
+            </div>
+
+            <div class="card">
+              <div class="card-header" style="margin-bottom:14px;">
+                <div>
+                  <h3 class="card-title">Chiến lược &amp; Thời lượng Affiliate</h3>
+                  <p class="card-desc">Tạo hook, kịch bản đúng thời lượng, CTA &amp; affiliate disclosure</p>
+                </div>
+              </div>
+
+              <div class="form-grid">
+                <div class="field">
+                  <label for="affDurationInput">Thời lượng mục tiêu (giây)</label>
+                  <input id="affDurationInput" type="number" min="15" max="600" value="30">
+                </div>
+                <div class="field">
+                  <label for="affLanguage">Ngôn ngữ</label>
+                  <select id="affLanguage">
+                    <option value="vi">Tiếng Việt</option>
+                    <option value="en">English</option>
+                  </select>
+                </div>
+                <div class="field field-full">
+                  <label for="affStyleProfile">Reference Style Profile (tùy chọn)</label>
+                  <select id="affStyleProfile">
+                    <option value="">— Không dùng Style Profile tham chiếu —</option>
+                  </select>
+                </div>
+                <div class="field field-full">
+                  <label for="affNiche">Ngành hàng</label>
+                  <input id="affNiche" type="text" value="technology">
+                </div>
+                <div class="field field-full">
+                  <label>Nền tảng đích</label>
+                  <div class="checkbox-row">
+                    <label class="checkbox-pill"><input type="checkbox" name="affPlatform" value="tiktok" checked> TikTok</label>
+                    <label class="checkbox-pill"><input type="checkbox" name="affPlatform" value="youtube_shorts" checked> YouTube Shorts</label>
+                    <label class="checkbox-pill"><input type="checkbox" name="affPlatform" value="facebook" checked> Facebook</label>
+                    <label class="checkbox-pill"><input type="checkbox" name="affPlatform" value="threads"> Threads</label>
+                  </div>
+                </div>
+              </div>
+
+              <details class="advanced-box">
+                <summary>Cài đặt nâng cao (Thị trường, AI Provider)</summary>
+                <div class="form-grid">
+                  <div class="field">
+                    <label for="affMarket">Thị trường</label>
+                    <select id="affMarket">
+                      <option value="vn">Việt Nam (VN)</option>
+                      <option value="international">Quốc tế</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="affProvider">AI Provider</label>
+                    <select id="affProvider">
+                      <option value="">Mặc định hệ thống</option>
+                      <option value="gemini">Google Gemini (BYOK)</option>
+                      <option value="mock">Offline Mock (Demo)</option>
+                    </select>
+                  </div>
+                </div>
+              </details>
+
+              <div class="cta-proportional-row">
+                <a href="#assets" class="btn btn-secondary" data-nav="assets">Kho sản phẩm</a>
+                <button id="affGenerateBtn" class="btn btn-primary btn-lg" type="submit">Tạo gói Affiliate</button>
+              </div>
+            </div>
+          </form>
+
+          <div id="affResultBox" class="card" style="margin-top:18px;" hidden>
+            <div class="card-header">
+              <div>
+                <h4 id="affResultTitle" class="card-title">Gói nội dung đã tạo</h4>
+                <p id="affResultMeta" class="card-desc"></p>
+              </div>
+              <a href="#review" class="btn btn-success btn-sm" data-nav="review">Chuyển sang Duyệt</a>
+            </div>
+            <div id="affResultBody"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== PROJECTS ==================== -->
+      <section id="view-projects" class="view" hidden>
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3 class="card-title">Tất cả dự án</h3>
+              <p class="card-desc">Quản lý Storyboard hoạt hình và gói nội dung Affiliate</p>
+            </div>
+            <div class="toolbar-controls">
+              <div class="search-field toolbar-search">
+                <svg class="ico ico-sm search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+                <input id="projectSearchInput" type="text" placeholder="Tìm theo tên hoặc phong cách..." aria-label="Tìm dự án">
+                <button type="button" class="search-clear" data-clear-input="projectSearchInput" aria-label="Xóa tìm kiếm" hidden>
+                  <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+                </button>
+              </div>
+              <a href="#create" class="btn btn-primary btn-sm" data-nav="create">Tạo mới</a>
+            </div>
+          </div>
+
+          <div class="tabs" role="tablist">
+            <button class="tab-btn active" type="button" data-proj-tab="all">Tất cả</button>
+            <button class="tab-btn" type="button" data-proj-tab="storyboards">Storytelling</button>
+            <button class="tab-btn" type="button" data-proj-tab="affiliate">Affiliate</button>
+          </div>
+
+          <div id="projectsList" class="list-stack"></div>
+        </div>
+      </section>
+
+      <!-- ==================== REFERENCE VIDEO STUDIO ==================== -->
+      <section id="view-references" class="view" hidden>
+        <div class="card" style="margin-bottom:18px;">
+          <div class="card-header">
+            <div>
+              <h3 class="card-title">Reference Video Studio — Nhập video tham chiếu</h3>
+              <p class="card-desc">Phân tích thông số kỹ thuật (ffprobe), trích xuất khung hình, Contact Sheet 3×2, bảng màu, nhịp cắt cảnh và tổng hợp Style Profile tái sử dụng (không huấn luyện model, không sao chép tài sản bản quyền).</p>
+            </div>
+            <div class="segmented-track" role="tablist" aria-label="Chế độ nhập video tham chiếu">
+              <button id="refModeUploadBtn" class="seg-btn active" type="button" data-ref-mode="upload">Tải file video</button>
+              <button id="refModeUrlBtn" class="seg-btn" type="button" data-ref-mode="url">Nhập từ URL</button>
+            </div>
+          </div>
+
+          <!-- Mode 1: Upload Video (preserved) -->
+          <div id="refImportUploadPane">
+            <div style="display:flex; justify-content:flex-end; margin-bottom:10px;">
+              <span class="pill pill-cyan">MP4 · MOV · WEBM · MKV (≤ 200 MB)</span>
+            </div>
+            <div id="refUploadZone" class="upload-zone" tabindex="0" role="button" aria-label="Chọn hoặc kéo thả video tham chiếu">
+              <svg class="ico" style="width:28px; height:28px; color:var(--accent);" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg>
+              <h4>Kéo thả video tham chiếu vào đây hoặc bấm để chọn file</h4>
+              <p id="refUploadStatus">Hỗ trợ MP4, MOV, WEBM, MKV. Nội dung được kiểm tra trực tiếp bằng ffprobe.</p>
+              <input id="refFileInput" type="file" accept=".mp4,.mov,.webm,.mkv,video/*" hidden>
+            </div>
+          </div>
+
+          <!-- Mode 2: Import from URL -->
+          <div id="refImportUrlPane" hidden>
+            <div style="display:flex; flex-wrap:wrap; gap:8px; margin-bottom:14px;">
+              <span class="pill pill-brand">Direct MP4 / MOV / WEBM / MKV (≤ 200 MB)</span>
+              <span class="pill pill-success">YouTube (Metadata oEmbed hợp lệ)</span>
+              <span class="pill">Chống SSRF · Kiểm tra FFprobe thực tế</span>
+            </div>
+            <form id="refUrlImportForm" class="form-grid" novalidate>
+              <div class="field field-full">
+                <label for="refUrlInput">Đường dẫn video tham chiếu (URL) *</label>
+                <input id="refUrlInput" type="url" required placeholder="https://example.com/sample.mp4 hoặc https://www.youtube.com/watch?v=...">
+                <span class="help-text">Hỗ trợ link file video trực tiếp (HTTP/HTTPS công khai) và YouTube oEmbed. Các nền tảng mạng xã hội chặn tải trực tiếp (TikTok, Instagram, Facebook, X) không được tải tự động — hãy dùng tab <strong>Tải file video</strong> nếu bạn có quyền sử dụng file.</span>
+              </div>
+              <div class="field">
+                <label for="refUrlDisplayName">Tên hiển thị (tùy chọn)</label>
+                <input id="refUrlDisplayName" type="text" maxlength="160" placeholder="Tự lấy từ tên file hoặc tiêu đề YouTube">
+              </div>
+              <div class="field" style="justify-content:flex-end;">
+                <label class="checkbox-pill" style="align-self:flex-start;">
+                  <input id="refUrlAutoAnalyze" type="checkbox" checked>
+                  <span>Tự động phân tích FFmpeg &amp; tạo Style Profile</span>
+                </label>
+              </div>
+              <div class="field field-full" style="flex-direction:row; align-items:center; gap:12px; flex-wrap:wrap;">
+                <button id="refUrlImportBtn" class="btn btn-primary" type="submit">Nhập video từ URL</button>
+                <span id="refUrlProgressLabel" class="help-text"></span>
+              </div>
+            </form>
+            <div id="refUrlProgressWrap" class="progress-track" hidden>
+              <div id="refUrlProgressFill" class="progress-fill" style="width:20%"></div>
+            </div>
+            <div id="refUrlFeedback" style="margin-top:12px;" hidden></div>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3 class="card-title">Video tham chiếu đã tải</h3>
+                <p class="card-desc">Bấm "Phân tích" để trích xuất khung hình &amp; tạo Style Profile</p>
+              </div>
+            </div>
+            <div id="referencesList" class="list-stack"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3 class="card-title">Thư viện Style Profile</h3>
+                <p class="card-desc">Lưu bền vững — áp dụng trực tiếp vào bất kỳ dự án mới nào</p>
+              </div>
+            </div>
+            <div id="styleProfilesList" class="list-stack"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== ASSETS ==================== -->
+      <section id="view-assets" class="view" hidden>
+        <div class="tabs" role="tablist">
+          <button class="tab-btn active" type="button" data-asset-tab="characters">Nhân vật</button>
+          <button class="tab-btn" type="button" data-asset-tab="products">Sản phẩm</button>
+          <button class="tab-btn" type="button" data-asset-tab="voices">Giọng đọc</button>
+          <button class="tab-btn" type="button" data-asset-tab="backgrounds">Bối cảnh</button>
+        </div>
+
+        <div id="asset-pane-characters" class="asset-pane">
+          <div class="card" style="margin-bottom:16px;">
+            <div class="card-header">
+              <div>
+                <h3 class="card-title">Tạo nhân vật gốc mới</h3>
+                <p class="card-desc">Lưu bản sắc cố định để tái sử dụng đồng nhất qua nhiều video.</p>
+              </div>
+            </div>
+            <form id="manualCharForm" class="form-grid">
+              <div class="field">
+                <label for="charName">Tên nhân vật *</label>
+                <input id="charName" type="text" required placeholder="VD: Bé Mochi">
+              </div>
+              <div class="field">
+                <label for="charRole">Vai trò</label>
+                <input id="charRole" type="text" value="Người kể chuyện">
+              </div>
+              <div class="field">
+                <label for="charSpecies">Loại nhân vật</label>
+                <select id="charSpecies">
+                  <option value="human_cartoon">Người hoạt hình 2D</option>
+                  <option value="stickman">Stickman tối giản</option>
+                  <option value="mascot">Mascot thương hiệu</option>
+                  <option value="chibi">Chibi</option>
+                  <option value="animal">Động vật</option>
+                  <option value="robot">Robot</option>
+                  <option value="fantasy_creature">Sinh vật giả tưởng</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="charOutfit">Trang phục</label>
+                <select id="charOutfit">
+                  <option value="hoodie">Áo Hoodie</option>
+                  <option value="tshirt">Áo thun (T-shirt)</option>
+                  <option value="suit">Vest / Công sở</option>
+                  <option value="lab_coat">Áo choàng phòng thí nghiệm</option>
+                  <option value="cape_hero">Áo choàng siêu anh hùng</option>
+                  <option value="armor">Giáp chiến binh</option>
+                  <option value="none">Tối giản</option>
+                </select>
+              </div>
+              <div class="field field-full">
+                <button class="btn btn-primary" type="submit">Lưu nhân vật vào Thư viện</button>
+              </div>
+            </form>
+          </div>
+          <div id="charactersGrid" class="grid-3"></div>
+        </div>
+
+        <div id="asset-pane-products" class="asset-pane" hidden>
+          <div class="card" style="margin-bottom:16px;">
+            <div class="card-header">
+              <div>
+                <h3 class="card-title">Nhập sản phẩm từ URL công khai</h3>
+                <p class="card-desc">Trích xuất JSON-LD / OpenGraph an toàn chống SSRF.</p>
+              </div>
+            </div>
+            <form id="productImportForm" class="form-grid">
+              <div class="field field-full">
+                <label for="importProductUrl">URL trang sản phẩm *</label>
+                <input id="importProductUrl" type="url" required placeholder="https://example.com/san-pham">
+              </div>
+              <div class="field">
+                <label for="importProductName">Tên gợi nhớ (tùy chọn)</label>
+                <input id="importProductName" type="text">
+              </div>
+              <div class="field">
+                <label for="importProductNiche">Ngành hàng</label>
+                <input id="importProductNiche" type="text" value="technology">
+              </div>
+              <div class="field field-full">
+                <button id="importProductBtn" class="btn btn-primary" type="submit">Trích xuất &amp; Lưu sản phẩm</button>
+              </div>
+            </form>
+          </div>
+          <div id="productsList" class="list-stack"></div>
+        </div>
+
+        <div id="asset-pane-voices" class="asset-pane" hidden>
+          <div class="card" style="margin-bottom:16px;">
+            <div class="card-header">
+              <div>
+                <h3 class="card-title">Nghe thử giọng đọc (Voice Preview)</h3>
+                <p class="card-desc">Gemini TTS hỗ trợ cảm xúc; Windows SAPI là giọng offline dự phòng.</p>
+              </div>
+            </div>
+            <form id="voicePreviewForm" class="form-grid">
+              <div class="field">
+                <label for="previewVoiceSelect">Chọn giọng đọc</label>
+                <select id="previewVoiceSelect"></select>
+              </div>
+              <div class="field">
+                <label for="previewVoiceStyle">Phong cách đọc</label>
+                <select id="previewVoiceStyle">
+                  <option value="conversational">Tự nhiên</option>
+                  <option value="storytelling">Kể chuyện</option>
+                  <option value="energetic">Năng lượng</option>
+                  <option value="educational">Giáo dục</option>
+                  <option value="persuasive">Thuyết phục</option>
+                  <option value="suspenseful">Hồi hộp</option>
+                </select>
+              </div>
+              <div class="field field-full">
+                <label for="previewVoiceText">Đoạn văn bản nghe thử</label>
+                <textarea id="previewVoiceText">Xin chào, đây là bản nghe thử giọng đọc từ KaaS AI Creative Studio.</textarea>
+              </div>
+              <div class="field field-full" style="flex-direction:row; align-items:center; gap:12px;">
+                <button id="voicePreviewBtn" class="btn btn-primary" type="submit">Tạo bản nghe thử</button>
+                <span id="voicePreviewMeta" class="help-text"></span>
+              </div>
+            </form>
+            <audio id="voicePreviewAudio" controls style="width:100%; margin-top:12px;" hidden></audio>
+          </div>
+          <div id="voicesList" class="list-stack"></div>
+        </div>
+
+        <div id="asset-pane-backgrounds" class="asset-pane" hidden>
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3 class="card-title">Thư viện bối cảnh cục bộ</h3>
+                <p id="bgDirLabel" class="card-desc">Đang tải...</p>
+              </div>
+            </div>
+            <div id="backgroundsList" class="list-stack"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== REVIEW & EXPORTS ==================== -->
+      <section id="view-review" class="view" hidden>
+        <div class="card" style="margin-bottom:18px;">
+          <div class="card-header">
+            <div>
+              <h3 class="card-title">Chờ duyệt thủ công (Human Approval)</h3>
+              <p class="card-desc">Kiểm tra, phê duyệt hoặc xóa dự án trước khi render/xuất bản.</p>
+            </div>
+          </div>
+          <div id="pendingReviewList" class="list-stack"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3 class="card-title">Hàng đợi Render &amp; Video đã xuất</h3>
+              <p class="card-desc">Hiển thị rõ Production Profile, thời lượng mục tiêu vs thực tế, QA và phát trực tiếp MP4.</p>
+            </div>
+          </div>
+          <div id="renderQueueList" class="list-stack"></div>
+        </div>
+      </section>
+
+      <!-- ==================== SETTINGS (BYOK) ==================== -->
+      <section id="view-settings" class="view" hidden>
+        <div class="card" style="margin-bottom:18px;">
+          <div class="card-header">
+            <div>
+              <h3 class="card-title">Quản lý AI Provider (BYOK — Bring Your Own Key)</h3>
+              <p class="card-desc">API Key lưu bằng kho bảo mật hệ điều hành hoặc biến môi trường — không lưu plaintext.</p>
+            </div>
+            <span id="credBackendBadge" class="pill pill-brand">Kho bảo mật: —</span>
+          </div>
+          <div id="providersList" class="list-stack"></div>
+        </div>
+
+        <div class="card" style="margin-bottom:18px;">
+          <div class="card-header">
+            <div>
+              <h3 class="card-title">Minh bạch sử dụng &amp; Chi phí (Usage Ledger)</h3>
+              <p class="card-desc">Ghi nhận số liệu thực tế từ mỗi lần gọi AI/Render.</p>
+            </div>
+          </div>
+          <div class="grid-4" style="margin-bottom:12px;">
+            <div class="stat-card">
+              <div class="stat-label">Tổng lượt gọi</div>
+              <div id="usageRequests" class="stat-value">0</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-label">Tổng Token</div>
+              <div id="usageTokens" class="stat-value">0</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-label">Giây Video</div>
+              <div id="usageVideoSecs" class="stat-value">0s</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-label">Giây Giọng đọc</div>
+              <div id="usageAudioSecs" class="stat-value">0s</div>
+            </div>
+          </div>
+          <p id="usageNotice" class="help-text"></p>
+        </div>
+
+        <div class="card" style="margin-bottom:18px;">
+          <div class="card-header">
+            <div>
+              <h3 class="card-title">Quản lý Skills (Quy tắc &amp; Prompt AI)</h3>
+              <p class="card-desc">Bật/tắt, chỉnh sửa hoặc tạo Skill mới — áp dụng ngay lập tức.</p>
+            </div>
+            <div class="toolbar-controls">
+              <div class="search-field toolbar-search">
+                <svg class="ico ico-sm search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+                <input id="skillsSearchInput" type="text" placeholder="Tìm skill..." aria-label="Tìm skill">
+                <button type="button" class="search-clear" data-clear-input="skillsSearchInput" aria-label="Xóa tìm kiếm" hidden>
+                  <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+                </button>
+              </div>
+              <button id="openNewSkillModalBtn" class="btn btn-primary btn-sm" type="button">Tạo Skill mới</button>
+            </div>
+          </div>
+          <div id="skillsManagerList" class="list-stack"></div>
+        </div>
+
+        <details class="advanced-box">
+          <summary>Chẩn đoán hệ thống (Local Storage)</summary>
+          <div id="diagnosticsBox" class="list-stack"></div>
+        </details>
+      </section>
+    </main>
+  </div>
+
+  <!-- Mobile Bottom Navigation -->
+  <nav class="mobile-bottom-nav" aria-label="Điều hướng di động">
+    <a href="#home" class="mobile-nav-item active" data-nav="home">
+      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+      <span>Trang chủ</span>
+    </a>
+    <a href="#create" class="mobile-nav-item" data-nav="create">
+      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></svg>
+      <span>Tạo video</span>
+    </a>
+    <a href="#references" class="mobile-nav-item" data-nav="references">
+      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M7 3v18M17 3v18M3 12h18"/></svg>
+      <span>Tham chiếu</span>
+    </a>
+    <a href="#review" class="mobile-nav-item" data-nav="review">
+      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+      <span>Duyệt</span>
+    </a>
+  </nav>
+
+  <!-- Modal -->
+  <div id="modalBackdrop" class="modal-backdrop" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <div class="modal-header">
+        <h3 id="modalTitle">Chi tiết</h3>
+        <button id="modalCloseBtn" class="icon-btn" type="button" aria-label="Đóng">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div id="modalBody"></div>
+    </div>
+  </div>
+
+  <div id="toastStack" class="toast-stack" aria-live="polite"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

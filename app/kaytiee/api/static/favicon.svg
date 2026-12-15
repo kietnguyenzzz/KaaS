@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Kaytiee AI Affiliate Studio">
+  <defs>
+    <linearGradient id="kaytiee-bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#4f46e5" />
+      <stop offset="100%" stop-color="#7c3aed" />
+    </linearGradient>
+    <linearGradient id="kaytiee-spark" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#e0e7ff" />
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="16" fill="url(#kaytiee-bg)" />
+  <path d="M18 16h7.5v13.2L37.8 16h9.4L33.4 30.8 48 48h-9.4L27.5 34.4 25.5 36.5V48H18V16z" fill="url(#kaytiee-spark)" />
+  <circle cx="48.5" cy="17.5" r="4.5" fill="#34d399" />
+</svg>

@@ -1,0 +1,38 @@
+# Secrets — never commit
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+build/
+dist/
+
+# Tooling caches
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Runtime data (generated, may contain user content)
+storage/
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.zip
+
+# Media assets are user-owned/licensed and often large; track only placeholders
+assets/**/*
+!assets/**/
+!assets/**/.gitkeep
+!assets/**/README.md
+
+# OS / editor
+Thumbs.db
+Desktop.ini
+.DS_Store
+.vscode/
+.idea/
