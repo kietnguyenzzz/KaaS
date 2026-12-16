@@ -270,7 +270,10 @@ def validate_character_image_bytes(
 
     head_strip = data[:256].lstrip()
     head_lower = head_strip.lower()
-    if any(head_lower.startswith(prefix) for prefix in _DISALLOWED_TEXT_PREFIXES) or b"<svg" in head_lower:
+    if (
+        any(head_lower.startswith(prefix) for prefix in _DISALLOWED_TEXT_PREFIXES)
+        or b"<svg" in head_lower
+    ):
         raise VideoInputError(
             f"File '{label}' là SVG/HTML/XML hoặc mã kịch bản — không được chấp nhận. "
             "Chỉ hỗ trợ ảnh raster thực tế: PNG, JPG/JPEG, WEBP."

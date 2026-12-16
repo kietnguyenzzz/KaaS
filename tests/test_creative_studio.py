@@ -146,7 +146,28 @@ def test_universal_character_studio_non_stickman_revision_duplicate_and_multi_as
     # Duplicate & reference image upload
     cloned, _ = lib.duplicate("mochi_cat", new_name="Mochi Clone")
     assert cloned.id != "mochi_cat"
-    with_ref, ref_path = lib.save_reference_image("mochi_cat", "ref.png", b"\x89PNG\r\n\x1a\n1234")
+    import struct
+    import zlib
+
+    ihdr = struct.pack(">IIBBBBB", 16, 16, 8, 2, 0, 0, 0)
+    raw_rows = (b"\x00" + b"\x40\x80\xc0" * 16) * 16
+    idat = zlib.compress(raw_rows)
+
+    def _png_chunk(tag: bytes, payload: bytes) -> bytes:
+        return (
+            struct.pack(">I", len(payload))
+            + tag
+            + payload
+            + struct.pack(">I", zlib.crc32(tag + payload) & 0xFFFFFFFF)
+        )
+
+    valid_png = (
+        b"\x89PNG\r\n\x1a\n"
+        + _png_chunk(b"IHDR", ihdr)
+        + _png_chunk(b"IDAT", idat)
+        + _png_chunk(b"IEND", b"")
+    )
+    with_ref, ref_path = lib.save_reference_image("mochi_cat", "ref.png", valid_png)
     assert ref_path.is_file()
     assert len(with_ref.reference_images) == 1
 

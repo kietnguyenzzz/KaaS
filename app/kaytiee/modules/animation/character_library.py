@@ -204,7 +204,7 @@ def _sync_assets_and_primary(
     assets: list[CharacterReferenceAsset],
     primary_id: str | None = None,
 ) -> tuple[list[CharacterReferenceAsset], str | None, list[str]]:
-    """Ensure exactly one asset is marked primary (when assets exist) and sync `reference_images`."""
+    """Ensure one asset is marked primary (when assets exist) and sync `reference_images`."""
     if not assets:
         return [], None, []
     chosen_id = primary_id
@@ -269,9 +269,7 @@ class CharacterLibrary:
             if not safe_p.is_file():
                 continue
             try:
-                info = validate_character_image_bytes(
-                    safe_p.read_bytes(), filename=safe_p.name
-                )
+                info = validate_character_image_bytes(safe_p.read_bytes(), filename=safe_p.name)
                 hydrated.append(
                     CharacterReferenceAsset(
                         id=f"refimg_{safe_p.stem[-10:]}",
@@ -342,10 +340,9 @@ class CharacterLibrary:
         # OR be a legacy `refs/<character_id>_*` file owned by this character.
         char_dir = self._char_assets_dir(spec.id)
         in_char_dir = abs_path.parent == char_dir
-        in_legacy_refs = (
-            abs_path.parent == (self._dir / "refs").resolve()
-            and abs_path.name.startswith(f"{spec.id}_")
-        )
+        in_legacy_refs = abs_path.parent == (
+            self._dir / "refs"
+        ).resolve() and abs_path.name.startswith(f"{spec.id}_")
         if not (in_char_dir or in_legacy_refs) or not abs_path.is_file():
             return None
         return asset, abs_path
@@ -425,9 +422,7 @@ class CharacterLibrary:
         if not files:
             raise VideoInputError("Vui lòng chọn ít nhất 1 ảnh tham chiếu nhân vật.")
         if len(files) > MAX_CHAR_REF_IMAGES:
-            raise VideoInputError(
-                f"Tối đa {MAX_CHAR_REF_IMAGES} ảnh tham chiếu cho mỗi nhân vật."
-            )
+            raise VideoInputError(f"Tối đa {MAX_CHAR_REF_IMAGES} ảnh tham chiếu cho mỗi nhân vật.")
 
         # Validate EVERY file before touching disk so partial failures leave zero residue.
         validated_batch: list[tuple[str, bytes, ValidatedImageInfo]] = []
@@ -468,14 +463,10 @@ class CharacterLibrary:
                 custom_style_description.strip()[:400] if custom_style_description else None
             ),
             body_shape=(
-                BodyShape.STICK
-                if species_type is CharacterSpecies.STICKMAN
-                else BodyShape.STANDARD
+                BodyShape.STICK if species_type is CharacterSpecies.STICKMAN else BodyShape.STANDARD
             ),
             eye_style=(
-                EyeStyle.DOT
-                if species_type is CharacterSpecies.STICKMAN
-                else EyeStyle.CARTOON_BIG
+                EyeStyle.DOT if species_type is CharacterSpecies.STICKMAN else EyeStyle.CARTOON_BIG
             ),
             outfit_style=(
                 OutfitStyle.NONE
@@ -537,9 +528,7 @@ class CharacterLibrary:
             note=f"Added {len(new_assets)} reference image(s)",
         )
 
-    def set_primary_reference(
-        self, character_id: str, image_id: str
-    ) -> tuple[CharacterSpec, Path]:
+    def set_primary_reference(self, character_id: str, image_id: str) -> tuple[CharacterSpec, Path]:
         """Set `image_id` as the main/primary identity reference for `character_id`."""
         existing = self.get(character_id)
         if existing is None:

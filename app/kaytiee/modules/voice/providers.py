@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import urllib.error
 import wave
@@ -89,6 +90,33 @@ class TTSProvider(ABC):
         """Synthesize `plan` into a real WAV file at `target_wav` and measure its duration."""
 
 
+def _uses_interactions_tts_api(model_id: str) -> bool:
+    """Interactions TTS endpoint is used for Gemini 3.8 / Gemini 4 models."""
+    lower = model_id.lower()
+    return lower.startswith(("gemini-3.8", "gemini-4"))
+
+
+def _ensure_wav_bytes(raw: bytes, mime_type: str) -> bytes:
+    """Wrap raw PCM (`audio/L16;rate=24000`) into a standard RIFF/WAVE container if needed."""
+    if raw[:4] == b"RIFF" and raw[8:12] == b"WAVE":
+        return raw
+    rate = 24000
+    for part in mime_type.split(";"):
+        part = part.strip().lower()
+        if part.startswith("rate="):
+            with contextlib.suppress(ValueError):
+                rate = max(8000, min(96000, int(part.split("=", 1)[1])))
+    import io
+
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(rate)
+        wf.writeframes(raw)
+    return buf.getvalue()
+
+
 class GeminiTTSProvider(TTSProvider):
     """Real expressive TTS using Gemini 3.8 Flash TTS (`POST /v1beta/interactions`).
 
@@ -155,19 +183,49 @@ class GeminiTTSProvider(TTSProvider):
             },
         }
 
+    def _build_generate_content_payload(
+        self, plan: VoiceDirectionPlan, profile: VoiceProfile
+    ) -> dict[str, Any]:
+        lines: list[str] = []
+        for seg in plan.segments:
+            merged_hints = {**profile.pronunciation_dictionary, **seg.pronunciation_hints}
+            spoken = apply_pronunciation_dict(seg.spoken_text.strip(), merged_hints)
+            if spoken:
+                lines.append(spoken)
+        emotion_dir = plan.segments[0].emotion if plan.segments else profile.default_emotion
+        prompt_text = f"Say in a {emotion_dir} tone:\n" + "\n".join(lines)
+        return {
+            "contents": [{"role": "user", "parts": [{"text": prompt_text}]}],
+            "generationConfig": {
+                "responseModalities": ["AUDIO"],
+                "speechConfig": {
+                    "voiceConfig": {
+                        "prebuiltVoiceConfig": {"voiceName": profile.voice_name},
+                    }
+                },
+            },
+        }
+
     def synthesize(
         self,
         plan: VoiceDirectionPlan,
         profile: VoiceProfile,
         target_wav: Path,
     ) -> VoiceSynthesisResult:
-        url = f"{self._base_url}/interactions"
+        use_interactions = _uses_interactions_tts_api(self._model)
+        if use_interactions:
+            url = f"{self._base_url}/interactions"
+            payload = self._build_payload(plan, profile)
+        else:
+            url = f"{self._base_url}/models/{self._model}:generateContent"
+            payload = self._build_generate_content_payload(plan, profile)
+
         secret = self._api_key.get_secret_value()
         headers = {
             "x-goog-api-key": secret,
             "Content-Type": "application/json",
         }
-        body = json.dumps(self._build_payload(plan, profile), ensure_ascii=False).encode("utf-8")
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
 
         try:
             res = self._transport(url, headers, body, self._timeout)
@@ -192,25 +250,48 @@ class GeminiTTSProvider(TTSProvider):
             raise AIResponseError(f"Gemini TTS returned non-JSON body: {exc}") from exc
 
         audio_b64: str | None = None
-        for step in reversed(outer.get("steps") or []):
-            if isinstance(step, dict) and step.get("type") == "model_output":
-                for block in reversed(step.get("content") or []):
-                    if (
-                        isinstance(block, dict)
-                        and block.get("type") == "audio"
-                        and block.get("data")
-                    ):
-                        audio_b64 = str(block["data"])
+        audio_mime = "audio/wav"
+        if use_interactions:
+            for step in reversed(outer.get("steps") or []):
+                if isinstance(step, dict) and step.get("type") == "model_output":
+                    for block in reversed(step.get("content") or []):
+                        if (
+                            isinstance(block, dict)
+                            and block.get("type") == "audio"
+                            and block.get("data")
+                        ):
+                            audio_b64 = str(block["data"])
+                            audio_mime = str(block.get("mime_type") or "audio/wav")
+                            break
+                if audio_b64:
+                    break
+        else:
+            for cand in outer.get("candidates") or []:
+                if not isinstance(cand, dict):
+                    continue
+                content = cand.get("content") or {}
+                for part in content.get("parts") or []:
+                    if not isinstance(part, dict):
+                        continue
+                    inline = part.get("inlineData") or part.get("inline_data")
+                    if isinstance(inline, dict) and inline.get("data"):
+                        audio_b64 = str(inline["data"])
+                        audio_mime = str(
+                            inline.get("mimeType")
+                            or inline.get("mime_type")
+                            or "audio/L16;rate=24000"
+                        )
                         break
-            if audio_b64:
-                break
+                if audio_b64:
+                    break
 
         if not audio_b64:
             raise AIResponseError("Gemini TTS response contained no audio data.")
 
-        raw_wav = base64.b64decode(audio_b64)
+        raw_audio = base64.b64decode(audio_b64)
+        wav_bytes = _ensure_wav_bytes(raw_audio, audio_mime)
         target_wav.parent.mkdir(parents=True, exist_ok=True)
-        target_wav.write_bytes(raw_wav)
+        target_wav.write_bytes(wav_bytes)
         duration = measure_wav_duration(target_wav)
         log.info(
             "gemini tts synthesis complete",

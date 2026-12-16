@@ -122,6 +122,9 @@ class DurableJobWorker:
                 progress=0,
                 error="Cancelled by user",
             )
+            self._store.refund_job_credits(
+                job_id=job_id, reason="Hoàn credit tự động do job bị hủy trước khi chạy"
+            )
             return
 
         try:
@@ -140,14 +143,24 @@ class DurableJobWorker:
                     progress=0,
                     error="Cancelled by user",
                 )
+                self._store.refund_job_credits(
+                    job_id=job_id, reason="Hoàn credit tự động do người dùng hủy job"
+                )
                 return
             log.exception("Durable render job %s failed", job_id)
+            refunded = self._store.refund_job_credits(
+                job_id=job_id,
+                reason=f"Hoàn credit tự động do lỗi render ({type(exc).__name__})",
+            )
+            err_msg = f"{type(exc).__name__}: {exc}"[:1900]
+            if refunded > 0:
+                err_msg = f"{err_msg} [Đã hoàn tự động +{refunded} credit]"
             self._store.update_job(
                 job_id,
                 status="failed",
                 stage="failed",
                 progress=0,
-                error=f"{type(exc).__name__}: {exc}"[:2000],
+                error=err_msg,
             )
 
     def _execute_package_render(
@@ -289,6 +302,13 @@ class DurableJobWorker:
                 "render_mode": RenderMode.VECTOR.value,
                 "production_profile": result.production_profile,
                 "animation_method_label": "Vector Animation (SVG Skeleton 24fps · Offline Preview)",
+                "identity_source": "vector_metadata",
+                "offline_preview_note": (
+                    "Bản xem trước Vector chỉ mô phỏng từ metadata SVG, không render "
+                    "trực tiếp ảnh nhân vật đã upload."
+                    if character.has_uploaded_references
+                    else None
+                ),
                 "target_duration_seconds": result.target_duration_seconds,
                 "actual_duration_seconds": result.actual_duration_seconds,
                 "duration_delta_seconds": result.duration_delta_seconds,
@@ -316,6 +336,12 @@ class DurableJobWorker:
             )
         else:
             self._store.update_stage(job_id, stage="assembling_studio_scenes", progress=45)
+            env_bg_path: Path | None = None
+            raw_bg = payload.get("environment_background")
+            if raw_bg:
+                cand_bg = resolve_within(eff_config.backgrounds_dir.resolve(), str(raw_bg))
+                if cand_bg.is_file():
+                    env_bg_path = cand_bg
             studio_res = assemble_studio_video(
                 sb,
                 character,
@@ -323,27 +349,30 @@ class DurableJobWorker:
                 output_path=output_path,
                 render_mode=render_mode,
                 secondary_character=secondary_char,
+                environment_image_path=env_bg_path,
                 voice_profile=voice_prof,
                 audio_path=audio_p,
                 bgm_path=bgm_p,
                 hook_banner_text=hook_banner,
                 output_config=out_cfg,
                 use_live_gemini=use_live_gemini,
+                allow_image_fallback=bool(payload.get("allow_fallback", False)),
+                allow_video_fallback=bool(payload.get("allow_fallback", False)),
+                allow_voice_fallback=True,
                 require_approved=True,
             )
+            is_live_omni = studio_res.video_provider.startswith("gemini_omni")
+            is_live_img = studio_res.image_provider.startswith("gemini_image")
             method_label = (
-                "AI Video Generation (Gemini Omni)"
-                if studio_res.video_provider == "gemini_omni"
-                else "Keyframe Motion (Camera Zoom/Pan)"
-            )
-            prod_profile = (
-                "ai_production"
-                if (
-                    studio_res.video_provider == "gemini_omni"
-                    or studio_res.image_provider == "gemini_image"
+                f"AI Story Animation ({studio_res.video_model})"
+                if is_live_omni
+                else (
+                    f"AI Keyframe Motion ({studio_res.image_model} + FFmpeg Camera)"
+                    if is_live_img
+                    else "Offline Keyframe Motion (Mock Placeholder + FFmpeg Camera)"
                 )
-                else "offline_preview"
             )
+            prod_profile = "ai_production" if (is_live_omni or is_live_img) else "offline_preview"
             res_payload = {
                 "render_mode": studio_res.render_mode,
                 "production_profile": prod_profile,
@@ -358,8 +387,26 @@ class DurableJobWorker:
                 "duration_within_tolerance": studio_res.qa.duration_within_tolerance,
                 "image_provider": studio_res.image_provider,
                 "video_provider": studio_res.video_provider,
+                "image_model": studio_res.image_model,
+                "video_model": studio_res.video_model,
+                "tts_model": studio_res.tts_model,
+                "identity_source": studio_res.identity_source,
+                "environment_reference_used": (
+                    studio_res.environment_reference_path.name
+                    if studio_res.environment_reference_path
+                    else None
+                ),
+                "reference_images_used_count": studio_res.reference_images_used_count,
+                "reference_supported_by_image_provider": (
+                    studio_res.reference_supported_by_image_provider
+                ),
+                "reference_supported_by_video_provider": (
+                    studio_res.reference_supported_by_video_provider
+                ),
                 "image_fallback_scenes": studio_res.image_fallback_scenes,
                 "video_fallback_scenes": studio_res.video_fallback_scenes,
+                "fallback_reasons": studio_res.fallback_reasons,
+                "pipeline_log": studio_res.pipeline_log,
                 "encoder_used": studio_res.encoder_used,
                 "fallback_used": studio_res.encoder_fallback_used,
                 "voice_engine": studio_res.voice_engine,
@@ -374,18 +421,14 @@ class DurableJobWorker:
             }
             video_secs = float(studio_res.qa.probe.duration)
             self._store.record_usage(
-                provider=studio_res.video_provider,
-                model=eff_config.gemini_video_model
-                if studio_res.video_provider == "gemini_omni"
-                else "ffmpeg-kenburns-motion",
+                provider="gemini_omni_video" if is_live_omni else studio_res.video_provider,
+                model=studio_res.video_model if is_live_omni else "ffmpeg-kenburns-motion",
                 capability="video",
                 project_id=storyboard_id,
                 job_id=job_id,
                 image_count=len(sb.scenes),
                 video_seconds=video_secs,
-                cost_status="unknown"
-                if studio_res.video_provider == "gemini_omni"
-                else "zero_local",
+                cost_status="unknown" if (is_live_omni or is_live_img) else "zero_local",
             )
 
         self._store.update_job(

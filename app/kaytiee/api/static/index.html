@@ -111,6 +111,9 @@
         </div>
       </div>
       <div class="topbar-right">
+        <a href="#settings" id="creditBalancePill" class="pill pill-cyan" data-nav="settings" style="text-decoration:none;" title="Số dư Credit & Chế độ kinh doanh">
+          <span>Credit: —</span>
+        </a>
         <a href="#settings" id="providerStatusPill" class="pill" data-nav="settings" style="text-decoration:none;">
           <span class="status-dot dot-muted" aria-hidden="true"></span>
           <span>BYOK: Đang tải...</span>
@@ -182,6 +185,30 @@
                   <div class="hero-seg hero-seg-s" style="width:28%;"></div>
                 </div>
               </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card" style="margin-bottom:18px; padding:16px 20px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
+            <div>
+              <h3 class="card-title" style="margin:0;">KaaS giúp bạn tạo video như thế nào?</h3>
+              <p class="card-desc" style="margin:2px 0 0;">Toàn bộ quy trình sản xuất video hoàn chỉnh trên máy của bạn, dùng chính API Key (BYOK) của bạn.</p>
+            </div>
+            <span class="pill pill-brand">BYOK · Không khóa nền tảng</span>
+          </div>
+          <div class="grid-3">
+            <div style="padding:12px; border-radius:12px; background:var(--surface-subtle); border:1px solid var(--border);">
+              <strong style="font-size:13.5px;">1. Tải nhân vật &amp; bối cảnh riêng</strong>
+              <p class="help-text" style="margin:4px 0 0;">Upload 1–6 ảnh nhân vật (PNG/JPG/WEBP) và ảnh môi trường để giữ nhận diện đồng nhất qua nhiều video.</p>
+            </div>
+            <div style="padding:12px; border-radius:12px; background:var(--surface-subtle); border:1px solid var(--border);">
+              <strong style="font-size:13.5px;">2. AI dựng Storyboard, ảnh &amp; giọng đọc</strong>
+              <p class="help-text" style="margin:4px 0 0;">Chọn đúng model TEXT, IMAGE, VIDEO, TTS từ Google AI Studio — chỉnh sửa trực tiếp từng cảnh trước khi tốn quota render.</p>
+            </div>
+            <div style="padding:12px; border-radius:12px; background:var(--surface-subtle); border:1px solid var(--border);">
+              <strong style="font-size:13.5px;">3. Duyệt thủ công &amp; xuất MP4 chuẩn</strong>
+              <p class="help-text" style="margin:4px 0 0;">Hàng đợi SQLite bền vững, ghép phụ đề tiếng Việt, kiểm định FFprobe QA và nhật ký từng bước minh bạch.</p>
             </div>
           </div>
         </div>
@@ -337,25 +364,44 @@
 
               <div class="form-grid">
                 <div class="field field-full">
-                  <label for="storyStyleProfile">Reference Style Profile (tùy chọn)</label>
+                  <label for="storyStyleProfile">Reference Style Profile (tùy chọn — chỉ tham chiếu hình ảnh &amp; nhịp)</label>
                   <select id="storyStyleProfile">
                     <option value="">— Không dùng Style Profile tham chiếu —</option>
                   </select>
                 </div>
 
+                <div class="field field-full" id="storyStyleScopeWrap">
+                  <label for="storyStyleProfileScope">Phạm vi áp dụng Style Profile</label>
+                  <select id="storyStyleProfileScope">
+                    <option value="visual_only" selected>Chỉ phong cách hình ảnh, màu sắc &amp; ánh sáng (Mặc định)</option>
+                    <option value="visual_and_pacing">Hình ảnh + Camera + Nhịp dựng</option>
+                    <option value="with_story_structure">Hình ảnh + Nhịp + Cấu trúc kể chuyện</option>
+                  </select>
+                  <div class="help-text">Không bao giờ tự động sao chép chủ đề, nhân vật hay lời thoại từ video tham chiếu.</div>
+                </div>
+
                 <div class="field">
-                  <label for="storyStyle">Phong cách nền</label>
-                  <select id="storyStyle">
-                    <option value="stickman_explainer">Stickman Explainer</option>
-                    <option value="stickman_storytelling">Stickman Storytelling</option>
-                    <option value="2d_cartoon">Hoạt hình 2D (Cartoon)</option>
-                    <option value="general_explainer">Faceless Explainer</option>
-                    <option value="product_ad">Quảng cáo có nhân vật</option>
-                    <option value="custom">Tùy chỉnh</option>
+                  <label for="storyContentMode">Chế độ nội dung (Content Mode)</label>
+                  <select id="storyContentMode">
+                    <option value="storytelling" selected>Storytelling — Kể chuyện có diễn biến</option>
+                    <option value="explainer">Explainer — Giải thích / Giáo dục</option>
                   </select>
                 </div>
 
                 <div class="field">
+                  <label for="storyVisualStyle">Phong cách hình ảnh (Visual Style)</label>
+                  <select id="storyVisualStyle">
+                    <option value="2d_cartoon" selected>Hoạt hình 2D (2D Cartoon)</option>
+                    <option value="minimalist_stickman">Stickman tối giản</option>
+                    <option value="anime_inspired">Anime-inspired</option>
+                    <option value="storybook">Storybook minh họa</option>
+                    <option value="chibi">Chibi</option>
+                    <option value="2d_flat_vector">2D Flat Vector</option>
+                    <option value="custom">Tùy chỉnh (Custom)</option>
+                  </select>
+                </div>
+
+                <div class="field field-full">
                   <label for="storyLanguage">Ngôn ngữ</label>
                   <select id="storyLanguage">
                     <option value="vi">Tiếng Việt</option>
@@ -364,12 +410,18 @@
                 </div>
 
                 <div class="field field-full">
-                  <label for="storyCharacter">Nhân vật chính</label>
+                  <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:4px;">
+                    <label for="storyCharacter" style="margin:0;">Nhân vật chính</label>
+                    <button id="storyQuickImportCharBtn" class="btn btn-secondary btn-sm" type="button">+ Import Character</button>
+                  </div>
                   <select id="storyCharacter"></select>
                   <div id="storyCharMiniPreview" class="char-mini-preview" hidden>
                     <img id="storyCharMiniImg" alt="Xem trước nhân vật">
-                    <div>
-                      <strong id="storyCharMiniName" style="font-size:13px;"></strong>
+                    <div style="min-width:0; flex:1;">
+                      <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                        <strong id="storyCharMiniName" style="font-size:13px;"></strong>
+                        <span id="storyCharMiniRefBadge" class="pill pill-cyan"></span>
+                      </div>
                       <div id="storyCharMiniMeta" class="help-text"></div>
                     </div>
                   </div>
@@ -381,12 +433,22 @@
                 </div>
 
                 <div class="field field-full">
-                  <label for="storyRenderMode">Chế độ chuyển động &amp; Chất lượng</label>
-                  <select id="storyRenderMode">
-                    <option value="vector">Offline Preview — Vector Animation (SVG 24fps, miễn phí)</option>
-                    <option value="keyframe_motion">AI Production — Keyframe Motion (Ảnh 2D + Camera Zoom/Pan)</option>
-                    <option value="omni_video">AI Production — Gemini Omni Video (Hoạt hình AI thật, tốn quota)</option>
+                  <label for="storyEnvBackground">Ảnh bối cảnh / Môi trường nhập tay (tùy chọn — gửi kèm cho AI)</label>
+                  <select id="storyEnvBackground">
+                    <option value="">— Để AI tự thiết kế bối cảnh theo kịch bản —</option>
                   </select>
+                </div>
+
+                <div class="field field-full">
+                  <label for="storyRenderMode">Kiến trúc đầu ra &amp; Chất lượng chuyển động</label>
+                  <select id="storyRenderMode">
+                    <option value="vector">A. Local Vector Animation — SVG Stickman/2D (Offline, miễn phí)</option>
+                    <option value="keyframe_motion">B1. AI Story Animation — Keyframe AI (Model IMAGE) + Camera FFmpeg</option>
+                    <option value="omni_video">B2. AI Story Animation — Video AI thật (Model IMAGE + VIDEO BYOK)</option>
+                  </select>
+                  <div id="storyVectorUploadNotice" class="notice-banner notice-banner-info" style="margin-top:8px;" hidden>
+                    Chế độ <strong>A. Local Vector Animation</strong> chỉ vẽ khung xương SVG cục bộ, không gọi model IMAGE/VIDEO và không render trực tiếp ảnh nhân vật upload. Chọn <strong>B1</strong> hoặc <strong>B2 (AI Story Animation)</strong> để gọi đúng model BYOK của bạn.
+                  </div>
                 </div>
               </div>
 
@@ -413,10 +475,11 @@
                     <input id="storyHookBanner" type="text" placeholder="VD: BÍ MẬT 90% NGƯỜI BỎ QUA">
                   </div>
                   <div class="field field-full">
-                    <label for="storyLiveGemini">Gọi Gemini Image/Video thật khi Render</label>
+                    <label for="storyLiveGemini">Gọi Gemini IMAGE/VIDEO thật khi Render (BYOK)</label>
                     <select id="storyLiveGemini">
-                      <option value="false">Không (Offline Preview an toàn, không tốn quota)</option>
-                      <option value="true">Có (AI Production — dùng quota BYOK Gemini)</option>
+                      <option value="auto" selected>Tự động bật khi chọn chế độ B1/B2 (AI Story Animation)</option>
+                      <option value="true">Luôn bật Live Gemini BYOK (không dùng Mock)</option>
+                      <option value="false">Tắt (chỉ dùng Mock Offline để test kỹ thuật)</option>
                     </select>
                   </div>
                 </div>
@@ -435,7 +498,14 @@
                 <h4 id="storyPlanTitle" class="card-title">Kế hoạch sản xuất</h4>
                 <p id="storyPlanMeta" class="card-desc"></p>
               </div>
-              <button id="storyApproveAndRenderBtn" class="btn btn-success btn-lg" type="button">2. Duyệt &amp; Render Video</button>
+              <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                <span id="storyCreditEstimate" class="pill pill-cyan">Ước tính: 0 credit</span>
+                <button id="storySaveScenesBtn" class="btn btn-secondary" type="button">Lưu chỉnh sửa cảnh</button>
+                <button id="storyApproveAndRenderBtn" class="btn btn-success btn-lg" type="button">2. Duyệt &amp; Render Video</button>
+              </div>
+            </div>
+            <div id="storyMockNotice" class="notice-banner notice-banner-warn" style="margin-bottom:12px;" hidden>
+              <strong>Dữ liệu Demo / Mock Provider:</strong> Storyboard này được tạo bằng bộ giả lập kiểm thử cục bộ (không gọi AI thật). Hãy cấu hình Gemini API Key (BYOK) trong Cài đặt nếu bạn muốn sản xuất nội dung AI thực tế.
             </div>
             <div id="storyScenesList" class="list-stack"></div>
           </div>
@@ -547,7 +617,15 @@
                 <h4 id="affResultTitle" class="card-title">Gói nội dung đã tạo</h4>
                 <p id="affResultMeta" class="card-desc"></p>
               </div>
-              <a href="#review" class="btn btn-success btn-sm" data-nav="review">Chuyển sang Duyệt</a>
+              <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                <select id="affRenderMode" style="width:auto; min-width:190px;">
+                  <option value="keyframe_motion" selected>B1. AI Keyframe + Camera</option>
+                  <option value="omni_video">B2. AI Video thật (BYOK)</option>
+                  <option value="vector">A. Local Vector (Offline)</option>
+                </select>
+                <button id="affRenderVideoBtn" class="btn btn-success btn-sm" type="button">2. Duyệt &amp; Tạo Video Affiliate</button>
+                <a href="#review" class="btn btn-secondary btn-sm" data-nav="review">Xem mục Duyệt</a>
+              </div>
             </div>
             <div id="affResultBody"></div>
           </div>
@@ -571,6 +649,7 @@
                 </button>
               </div>
               <a href="#create" class="btn btn-primary btn-sm" data-nav="create">Tạo mới</a>
+              <button id="bulkDeleteProjectsBtn" class="btn btn-danger btn-sm" type="button">Xóa tất cả</button>
             </div>
           </div>
 
@@ -679,14 +758,71 @@
         </div>
 
         <div id="asset-pane-characters" class="asset-pane">
+          <!-- Primary Workflow: Upload-first Character Import -->
           <div class="card" style="margin-bottom:16px;">
             <div class="card-header">
               <div>
-                <h3 class="card-title">Tạo nhân vật gốc mới</h3>
-                <p class="card-desc">Lưu bản sắc cố định để tái sử dụng đồng nhất qua nhiều video.</p>
+                <h3 class="card-title">Import Character — Tải nhân vật của bạn lên</h3>
+                <p class="card-desc">Tải ảnh nhân vật do bạn thiết kế hoặc sở hữu. KaaS sẽ lưu nhân vật thành tài nguyên để tái sử dụng trong nhiều video.</p>
               </div>
+              <span class="pill pill-brand">Upload-First</span>
             </div>
-            <form id="manualCharForm" class="form-grid">
+
+            <form id="charImportForm">
+              <div id="charUploadDropzone" class="char-upload-dropzone" tabindex="0" role="button" aria-label="Kéo thả hoặc chọn ảnh nhân vật">
+                <input id="charUploadInput" type="file" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" multiple hidden>
+                <svg class="ico ico-lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="color:var(--brand); margin-bottom:6px;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg>
+                <div style="font-weight:700; font-size:14px;">Kéo &amp; thả ảnh nhân vật vào đây hoặc bấm để chọn file</div>
+                <div class="help-text" style="margin-top:4px;">Hỗ trợ PNG (có nền trong suốt), JPG/JPEG, WEBP · Tối đa 6 ảnh/nhân vật · ≤ 5 MB mỗi ảnh</div>
+                <button id="charBrowseFilesBtn" class="btn btn-secondary btn-sm" type="button" style="margin-top:10px;">Browse Files</button>
+              </div>
+
+              <div id="charUploadPreviewGrid" class="char-upload-grid" hidden></div>
+
+              <div class="form-grid" style="margin-top:14px;">
+                <div class="field">
+                  <label for="charImportName">Tên nhân vật *</label>
+                  <input id="charImportName" type="text" required maxlength="80" placeholder="VD: Thám tử Linh / Bé Mochi">
+                </div>
+                <div class="field">
+                  <label for="charImportRole">Vai trò</label>
+                  <input id="charImportRole" type="text" maxlength="160" value="Nhân vật chính" placeholder="VD: Nhân vật chính, Người dẫn chuyện">
+                </div>
+                <div class="field field-full">
+                  <label for="charImportDesc">Mô tả ngoại hình &amp; đặc điểm nhận diện</label>
+                  <textarea id="charImportDesc" rows="2" maxlength="600" placeholder="VD: Áo hoodie xanh đậm, kính tròn, tóc ngắn rối, biểu cảm tò mò..."></textarea>
+                </div>
+                <div class="field">
+                  <label for="charImportPersonality">Tính cách / Nét nổi bật (tùy chọn)</label>
+                  <input id="charImportPersonality" type="text" maxlength="240" placeholder="VD: Bình tĩnh, tò mò, tinh nghịch">
+                </div>
+                <div class="field">
+                  <label for="charImportVisualStyle">Phong cách hình ảnh (tùy chọn)</label>
+                  <select id="charImportVisualStyle">
+                    <option value="2d_cartoon">2D Cartoon</option>
+                    <option value="anime_inspired">Anime-inspired</option>
+                    <option value="storybook">Storybook</option>
+                    <option value="chibi">Chibi</option>
+                    <option value="2d_flat_vector">2D Flat Vector</option>
+                    <option value="minimalist_stickman">Stickman</option>
+                    <option value="custom">Tùy chỉnh</option>
+                  </select>
+                </div>
+              </div>
+
+              <div id="charImportFeedback" style="margin-top:10px;" hidden></div>
+
+              <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:14px;">
+                <button id="charImportClearBtn" class="btn btn-ghost btn-sm" type="button">Xóa danh sách ảnh</button>
+                <button id="charImportSubmitBtn" class="btn btn-primary" type="submit">Save to Character Library</button>
+              </div>
+            </form>
+          </div>
+
+          <!-- Secondary Workflow: Optional Manual Vector/Preset Creator -->
+          <details class="advanced-box" style="margin-bottom:16px;">
+            <summary>Tạo nhân vật thủ công / Vector Preset (Tùy chọn phụ — không bắt buộc khi upload ảnh)</summary>
+            <form id="manualCharForm" class="form-grid" style="margin-top:12px;">
               <div class="field">
                 <label for="charName">Tên nhân vật *</label>
                 <input id="charName" type="text" required placeholder="VD: Bé Mochi">
@@ -720,10 +856,11 @@
                 </select>
               </div>
               <div class="field field-full">
-                <button class="btn btn-primary" type="submit">Lưu nhân vật vào Thư viện</button>
+                <button class="btn btn-secondary" type="submit">Lưu nhân vật Vector vào Thư viện</button>
               </div>
             </form>
-          </div>
+          </details>
+
           <div id="charactersGrid" class="grid-3"></div>
         </div>
 
@@ -795,14 +932,28 @@
         </div>
 
         <div id="asset-pane-backgrounds" class="asset-pane" hidden>
+          <div class="card" style="margin-bottom:16px;">
+            <div class="card-header">
+              <div>
+                <h3 class="card-title">Tải ảnh bối cảnh / môi trường nhập tay</h3>
+                <p class="card-desc">Tải ảnh nền (PNG/JPG/WEBP ≤ 5 MB) để AI ghép nhân vật của bạn vào đúng bối cảnh &amp; ánh sáng.</p>
+              </div>
+              <span class="pill pill-brand">Environment Lock</span>
+            </div>
+            <form id="bgUploadForm" style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+              <input id="bgUploadInput" type="file" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" multiple>
+              <button id="bgUploadBtn" class="btn btn-primary btn-sm" type="submit">Tải lên bối cảnh</button>
+            </form>
+          </div>
           <div class="card">
             <div class="card-header">
               <div>
                 <h3 class="card-title">Thư viện bối cảnh cục bộ</h3>
                 <p id="bgDirLabel" class="card-desc">Đang tải...</p>
               </div>
+              <button id="bulkDeleteBgsBtn" class="btn btn-danger btn-sm" type="button">Xóa tất cả bối cảnh</button>
             </div>
-            <div id="backgroundsList" class="list-stack"></div>
+            <div id="backgroundsList" class="char-ref-gallery"></div>
           </div>
         </div>
       </section>
@@ -825,6 +976,7 @@
               <h3 class="card-title">Hàng đợi Render &amp; Video đã xuất</h3>
               <p class="card-desc">Hiển thị rõ Production Profile, thời lượng mục tiêu vs thực tế, QA và phát trực tiếp MP4.</p>
             </div>
+            <button id="bulkDeleteRendersBtn" class="btn btn-danger btn-sm" type="button">Dọn hàng đợi (Xóa tất cả)</button>
           </div>
           <div id="renderQueueList" class="list-stack"></div>
         </div>
@@ -841,6 +993,51 @@
             <span id="credBackendBadge" class="pill pill-brand">Kho bảo mật: —</span>
           </div>
           <div id="providersList" class="list-stack"></div>
+        </div>
+
+        <div class="card" style="margin-bottom:18px;">
+          <div class="card-header">
+            <div>
+              <h3 class="card-title">Ví Credit &amp; Sẵn sàng kinh doanh (SaaS Billing Ledger)</h3>
+              <p class="card-desc">Chuyển đổi linh hoạt giữa chế độ BYOK miễn phí nội bộ và chế độ kinh doanh trừ/hoàn credit tự động.</p>
+            </div>
+            <span id="billingWalletBalanceBadge" class="pill pill-brand">Số dư: 0 credit</span>
+          </div>
+          <div class="form-grid" style="margin-bottom:12px;">
+            <div class="field">
+              <label for="billingModeSelect">Chế độ vận hành</label>
+              <select id="billingModeSelect">
+                <option value="byok_free">BYOK Nội bộ (Không trừ credit, chỉ ước tính)</option>
+                <option value="credit_enforced">Kinh doanh theo Credit (Trừ trước khi render, tự hoàn nếu lỗi/hủy)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>Nạp Credit nhanh (Admin / Test thanh toán)</label>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button id="billingTopup100Btn" class="btn btn-secondary btn-sm" type="button">+100 Credit</button>
+                <button id="billingTopup500Btn" class="btn btn-primary btn-sm" type="button">+500 Credit</button>
+              </div>
+            </div>
+            <div class="field">
+              <label for="rateKeyframeInput">Giá B1 Keyframe AI (credit/cảnh)</label>
+              <input id="rateKeyframeInput" type="number" min="0" max="1000" value="2">
+            </div>
+            <div class="field">
+              <label for="rateOmniInput">Giá B2 Video AI (credit/cảnh)</label>
+              <input id="rateOmniInput" type="number" min="0" max="1000" value="5">
+            </div>
+            <div class="field">
+              <label for="rateTtsInput">Giá Giọng đọc AI (credit/30s)</label>
+              <input id="rateTtsInput" type="number" min="0" max="1000" value="1">
+            </div>
+            <div class="field" style="justify-content:flex-end;">
+              <button id="saveBillingConfigBtn" class="btn btn-primary btn-sm" type="button">Lưu cấu hình Credit</button>
+            </div>
+          </div>
+          <details class="advanced-box">
+            <summary>Lịch sử giao dịch Credit (Top-up / Tạm giữ / Hoàn tự động)</summary>
+            <div id="creditLedgerList" class="list-stack" style="margin-top:8px;"></div>
+          </details>
         </div>
 
         <div class="card" style="margin-bottom:18px;">
@@ -933,6 +1130,26 @@
   </div>
 
   <div id="toastStack" class="toast-stack" aria-live="polite"></div>
+
+  <!-- Floating Corner User Guide PDF Button -->
+  <a
+    id="floatingGuidePdfBtn"
+    class="floating-guide-btn"
+    href="/static/kaas-user-guide.pdf"
+    target="_blank"
+    rel="noopener noreferrer"
+    title="Mở tài liệu hướng dẫn sử dụng KaaS (PDF)"
+    aria-label="Mở hướng dẫn sử dụng PDF"
+  >
+    <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+      <polyline points="14 2 14 8 20 8"/>
+      <line x1="16" x2="8" y1="13" y2="13"/>
+      <line x1="16" x2="8" y1="17" y2="17"/>
+      <polyline points="10 9 9 9 8 9"/>
+    </svg>
+    <span>Hướng dẫn (PDF)</span>
+  </a>
 
   <script src="/static/app.js"></script>
 </body>

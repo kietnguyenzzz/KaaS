@@ -538,18 +538,30 @@ class MockAIProvider(AIProvider):
                 break
         time_cue_vi = time_match or "đúng khoảnh khắc tĩnh lặng nhất trong đêm"
         time_cue_en = time_match or "the quietest minute past midnight"
-        theme = "studio_dark" if is_mystery else ("warm_paper" if "stickman" in style else "pastel_blue")
+        theme = (
+            "studio_dark"
+            if is_mystery
+            else ("warm_paper" if "stickman" in style else "pastel_blue")
+        )
 
         if lang == "en":
             core_beats = [
                 (
                     "hook",
                     "Arrest viewer attention with the opening anomaly",
-                    f"At {time_cue_en}, {char_name} freezes as the reality of '{topic}' unfolds right ahead.",
+                    (
+                        f"At {time_cue_en}, {char_name} freezes as the reality of "
+                        f"'{topic}' unfolds right ahead."
+                    ),
                     "Unexplained Anomaly",
                     f"{char_name} stops mid-step, eyes widening toward the end of the dim space",
-                    f"Atmospheric 2D shot of {char_name} noticing an eerie change in the environment",
-                    "Dim corridor with flickering warm-cold contrast shadows" if is_mystery else "Moody twilight setting with dramatic depth",
+                    (
+                        f"Atmospheric 2D shot of {char_name} noticing an eerie change "
+                        "in the environment"
+                    ),
+                    "Dim corridor with flickering warm-cold contrast shadows"
+                    if is_mystery
+                    else "Moody twilight setting with dramatic depth",
                     "Low ambient hum and sudden quiet footsteps",
                     "Hard cut into slow push-in",
                     "walk_a",
@@ -563,9 +575,15 @@ class MockAIProvider(AIProvider):
                 (
                     "setup",
                     "Establish character position and sensory details",
-                    f"{char_name} checks the surroundings twice—nothing here existed a few minutes ago.",
+                    (
+                        f"{char_name} checks the surroundings twice—nothing here existed "
+                        "a few minutes ago."
+                    ),
                     "Something Changed",
-                    f"{char_name} glances back at the familiar doorway, holding a phone flashlight steady",
+                    (
+                        f"{char_name} glances back at the familiar doorway, holding a "
+                        "phone flashlight steady"
+                    ),
                     f"Medium shot of {char_name} scanning the altered space cautiously",
                     "Detailed interior with subtle uncanny symmetry",
                     "Faint clock ticking echoing across walls",
@@ -581,7 +599,10 @@ class MockAIProvider(AIProvider):
                 (
                     "conflict",
                     "Trigger the central obstacle or strange signal",
-                    f"A soft knock echoes from inside, pulling {char_name} directly into the center of {topic}.",
+                    (
+                        f"A soft knock echoes from inside, pulling {char_name} directly "
+                        f"into the center of {topic}."
+                    ),
                     "The Signal Inside",
                     f"{char_name} steps closer and reaches cautiously toward the handle",
                     f"Close-medium dramatic angle as {char_name} approaches the threshold",
@@ -599,7 +620,10 @@ class MockAIProvider(AIProvider):
                 (
                     "escalation",
                     "Raise stakes as the character crosses the threshold",
-                    f"As the door swings open, {char_name} sees an exact mirror of their own room waiting inside.",
+                    (
+                        f"As the door swings open, {char_name} sees an exact mirror of "
+                        "their own room waiting inside."
+                    ),
                     "A Mirror World",
                     f"{char_name} pushes the door open and recoils half a step in disbelief",
                     f"Wide reveal over {char_name}'s shoulder showing an uncanny duplicate room",
@@ -617,7 +641,10 @@ class MockAIProvider(AIProvider):
                 (
                     "turning_point",
                     "Deliver the decisive discovery that changes everything",
-                    f"On the desk sits a note written in {char_name}'s own handwriting—dated five minutes from now.",
+                    (
+                        f"On the desk sits a note written in {char_name}'s own "
+                        "handwriting—dated five minutes from now."
+                    ),
                     "The Impossible Clue",
                     f"{char_name} picks up the trembling page under the desk lamp",
                     f"Tight dramatic shot on {char_name} holding the handwritten note",
@@ -635,7 +662,10 @@ class MockAIProvider(AIProvider):
                 (
                     "climax",
                     "Peak confrontation at the height of tension",
-                    f"Footsteps approach from behind—another version of {char_name} stands quietly in the frame.",
+                    (
+                        f"Footsteps approach from behind—another version of {char_name} "
+                        "stands quietly in the frame."
+                    ),
                     "Face to Face",
                     f"{char_name} spins around as a familiar silhouette steps into the light",
                     f"High-contrast confrontation framing {char_name} and a shadowy double",
@@ -653,9 +683,15 @@ class MockAIProvider(AIProvider):
                 (
                     "resolution",
                     "Leave a haunting narrative twist that lingers",
-                    f"When the clock ticks forward one minute, the hallway is bare—except the note is still in {char_name}'s hand.",
+                    (
+                        "When the clock ticks forward one minute, the hallway is bare—"
+                        f"except the note is still in {char_name}'s hand."
+                    ),
                     "The Lingering Proof",
-                    f"{char_name} stands alone in the empty corridor, staring down at the real note",
+                    (
+                        f"{char_name} stands alone in the empty corridor, staring down "
+                        "at the real note"
+                    ),
                     f"Quiet final wide shot of {char_name} alone holding the physical proof",
                     "Cold dawn hallway returning to eerie normalcy",
                     "Single clock chime fading into silence",
@@ -674,11 +710,19 @@ class MockAIProvider(AIProvider):
                 (
                     "hook",
                     "Mở màn trực tiếp bằng chi tiết bất thường gây tò mò tức thì",
-                    f"Đồng hồ vừa điểm {time_cue_vi}, {char_name} khựng lại khi '{topic}' bất ngờ hiện ra ngay trước mắt.",
+                    (
+                        f"Đồng hồ vừa điểm {time_cue_vi}, {char_name} khựng lại khi "
+                        f"'{topic}' bất ngờ hiện ra ngay trước mắt."
+                    ),
                     f"Biến cố lúc {time_match or 'đêm khuya'}",
-                    f"{char_name} dừng hẳn bước chân, ánh mắt sững lại nhìn về phía cuối không gian",
+                    (
+                        f"{char_name} dừng hẳn bước chân, ánh mắt sững lại nhìn về phía "
+                        "cuối không gian"
+                    ),
                     f"Khung hình 2D giàu không khí: {char_name} phát hiện điểm bất thường đầu tiên",
-                    "Hành lang vắng ánh đèn vàng nhấp nháy đổ bóng dài" if is_mystery else "Không gian chiều tối có chiều sâu điện ảnh",
+                    "Hành lang vắng ánh đèn vàng nhấp nháy đổ bóng dài"
+                    if is_mystery
+                    else "Không gian chiều tối có chiều sâu điện ảnh",
                     "Tiếng đèn huỳnh quang rè nhẹ và bước chân đột ngột dừng lại",
                     "Cắt thẳng vào cú đẩy máy chậm",
                     "walk_a",
@@ -692,9 +736,15 @@ class MockAIProvider(AIProvider):
                 (
                     "setup",
                     "Thiết lập không gian, nhân vật và sự đối lập với bình thường",
-                    f"{char_name} ngoái nhìn quanh—rõ ràng vài phút trước nơi này hoàn toàn không có dấu vết lạ đó.",
+                    (
+                        f"{char_name} ngoái nhìn quanh—rõ ràng vài phút trước nơi này "
+                        "hoàn toàn không có dấu vết lạ đó."
+                    ),
                     "Không gian thay đổi",
-                    f"{char_name} soi ánh đèn điện thoại dọc theo bức tường lạnh, bước chậm từng nhịp",
+                    (
+                        f"{char_name} soi ánh đèn điện thoại dọc theo bức tường lạnh, "
+                        "bước chậm từng nhịp"
+                    ),
                     f"Trung cảnh {char_name} quan sát kỹ từng chi tiết bất thường xung quanh",
                     "Bối cảnh chi tiết với mảng sáng tối tương phản mạnh",
                     "Tiếng kim đồng hồ tích tắc vang vọng trong khoảng không tĩnh mặng",
@@ -710,7 +760,10 @@ class MockAIProvider(AIProvider):
                 (
                     "conflict",
                     "Kích hoạt xung đột khi tín hiệu lạ kéo nhân vật tiến sâu hơn",
-                    f"Ba tiếng gõ khe khẽ vang lên từ phía sau cánh cửa lạ, kéo {char_name} bước tới gần tâm điểm của sự việc.",
+                    (
+                        "Ba tiếng gõ khe khẽ vang lên từ phía sau cánh cửa lạ, kéo "
+                        f"{char_name} bước tới gần tâm điểm của sự việc."
+                    ),
                     "Tiếng động bên trong",
                     f"{char_name} nín thở tiến sát lại và đưa tay chạm nhẹ vào tay nắm lạnh buốt",
                     f"Góc máy cận-trung đầy căng thẳng khi {char_name} chạm vào ngưỡng cửa",
@@ -728,7 +781,10 @@ class MockAIProvider(AIProvider):
                 (
                     "escalation",
                     "Đẩy kịch tính lên cao khi mở ra sự thật phi lý",
-                    f"Cánh cửa hé mở, {char_name} bàng hoàng nhận ra bên trong giống hệt căn phòng của chính mình đến từng vết xước.",
+                    (
+                        f"Cánh cửa hé mở, {char_name} bàng hoàng nhận ra bên trong giống "
+                        "hệt căn phòng của chính mình đến từng vết xước."
+                    ),
                     "Căn phòng phản chiếu",
                     f"{char_name} đẩy cửa bước vào nửa bước rồi lùi nhẹ vì sững sờ",
                     f"Góc máy rộng qua vai {char_name} hé lộ không gian bản sao kỳ lạ",
@@ -746,7 +802,10 @@ class MockAIProvider(AIProvider):
                 (
                     "turning_point",
                     "Bước ngoặt quyết định thay đổi hoàn toàn nhận thức nhân vật",
-                    f"Trên mặt bàn là tờ giấy mang đúng nét chữ của {char_name}, nhưng ghi mốc thời gian của năm phút sau.",
+                    (
+                        f"Trên mặt bàn là tờ giấy mang đúng nét chữ của {char_name}, "
+                        "nhưng ghi mốc thời gian của năm phút sau."
+                    ),
                     "Mảnh giấy từ tương lai",
                     f"{char_name} cầm tờ giấy run nhẹ dưới ánh đèn bàn mờ",
                     f"Cận cảnh {char_name} đọc dòng chữ viết tay dưới vùng sáng hẹp",
@@ -764,7 +823,10 @@ class MockAIProvider(AIProvider):
                 (
                     "climax",
                     "Cao trào đối diện trực tiếp với bí ẩn lớn nhất",
-                    f"Tiếng bước chân vang ngay sau lưng—một bóng người mang gương mặt giống hệt {char_name} đang đứng lặng ở ngưỡng cửa.",
+                    (
+                        "Tiếng bước chân vang ngay sau lưng—một bóng người mang gương "
+                        f"mặt giống hệt {char_name} đang đứng lặng ở ngưỡng cửa."
+                    ),
                     "Đối diện chính mình",
                     f"{char_name} quay phắt lại đối diện chiếc bóng song trùng ngược sáng",
                     f"Khung hình cao trào ngược sáng giữa {char_name} và phiên bản bí ẩn",
@@ -782,10 +844,19 @@ class MockAIProvider(AIProvider):
                 (
                     "resolution",
                     "Kết thúc mở/twist để lại dư âm sâu đậm cho người xem",
-                    f"Chớp mắt khi đồng hồ nhảy sang phút mới, cánh cửa biến mất—nhưng mảnh giấy lạ vẫn nằm chặt trong tay {char_name}.",
+                    (
+                        "Chớp mắt khi đồng hồ nhảy sang phút mới, cánh cửa biến mất—"
+                        f"nhưng mảnh giấy lạ vẫn nằm chặt trong tay {char_name}."
+                    ),
                     "Bằng chứng còn lại",
-                    f"{char_name} đứng một mình giữa hành lang trống, cúi nhìn mảnh giấy thật trong lòng bàn tay",
-                    f"Toàn cảnh tĩnh lặng cuối phim: {char_name} cầm vật chứng duy nhất còn sót lại",
+                    (
+                        f"{char_name} đứng một mình giữa hành lang trống, cúi nhìn mảnh "
+                        "giấy thật trong lòng bàn tay"
+                    ),
+                    (
+                        f"Toàn cảnh tĩnh lặng cuối phim: {char_name} cầm vật chứng duy "
+                        "nhất còn sót lại"
+                    ),
                     "Hành lang trở lại vẻ bình thường lạnh lẽo lúc rạng sáng",
                     "Một tiếng chuông đồng hồ ngân nhẹ rồi tắt hẳn",
                     "Mờ dần sang đen (fade out)",
@@ -853,7 +924,10 @@ class MockAIProvider(AIProvider):
         hook_sum = (
             f"[DEMO MOCK] Câu chuyện kịch tính {len(scenes)} cảnh về '{topic}' cùng {char_name}."
             if lang != "en"
-            else f"[MOCK DEMO] {len(scenes)}-scene narrative story on '{topic}' featuring {char_name}."
+            else (
+                f"[MOCK DEMO] {len(scenes)}-scene narrative story on '{topic}' "
+                f"featuring {char_name}."
+            )
         )
         return {
             "title": topic[:180],
@@ -1055,7 +1129,9 @@ class MockAIProvider(AIProvider):
             "duration_seconds": 3.0,
             "story_beat": "summary",
             "scene_goal": "Tổng kết ngắn gọn và minh bạch",
-            "narration": f"Nắm rõ các góc độ trên sẽ giúp bạn áp dụng {topic} chủ động và chính xác hơn.",
+            "narration": (
+                f"Nắm rõ các góc độ trên sẽ giúp bạn áp dụng {topic} chủ động và chính xác hơn."
+            ),
             "on_screen_text": "Tổng kết cốt lõi",
             "character_action": f"{char_name} tổng kết bức tranh toàn cảnh",
             "pose": "point_up",
@@ -1092,7 +1168,9 @@ class MockAIProvider(AIProvider):
             sc["scene_index"] = i
         return {
             "title": f"{topic} — {style.replace('_', ' ').title()}",
-            "hook_summary": f"[DEMO MOCK] Giải thích trực quan về {topic} qua {len(scenes_vi)} cảnh.",
+            "hook_summary": (
+                f"[DEMO MOCK] Giải thích trực quan về {topic} qua {len(scenes_vi)} cảnh."
+            ),
             "affiliate_disclosure": disclosure,
             "scenes": scenes_vi,
         }

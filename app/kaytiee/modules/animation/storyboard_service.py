@@ -77,7 +77,7 @@ def validate_storyboard_continuity(
     product_id: str | None = None,
     forbidden_reference_phrases: list[str] | None = None,
 ) -> list[str]:
-    """Validate narrative progression, anti-explainer purity, visual variety, and topic isolation."""
+    """Validate narrative progression, anti-explainer purity, variety, and topic isolation."""
     issues: list[str] = []
     scenes = parsed.scenes
     if len(scenes) < 2:
@@ -111,7 +111,8 @@ def validate_storyboard_continuity(
         }
         if len(visual_signatures) == 1:
             issues.append(
-                "All scenes share identical pose, expression, camera, and action (no visual progression)."
+                "All scenes share identical pose, expression, camera, and action "
+                "(no visual progression)."
             )
 
     # 3. Storytelling-specific purity checks
@@ -120,13 +121,16 @@ def validate_storyboard_continuity(
         for bad_phrase in _EXPLAINER_BOILERPLATE_PHRASES:
             if bad_phrase in full_narration_lower:
                 issues.append(
-                    f"Storytelling narration contains generic Explainer boilerplate: '{bad_phrase}'."
+                    "Storytelling narration contains generic Explainer boilerplate: "
+                    f"'{bad_phrase}'."
                 )
                 break
-        if product_id is None and parsed.affiliate_disclosure and parsed.affiliate_disclosure.strip():
-            issues.append(
-                "Storytelling mode must not inject an unsolicited affiliate_disclosure."
-            )
+        if (
+            product_id is None
+            and parsed.affiliate_disclosure
+            and parsed.affiliate_disclosure.strip()
+        ):
+            issues.append("Storytelling mode must not inject an unsolicited affiliate_disclosure.")
 
     # 4. Reference Style Profile topic isolation check
     if forbidden_reference_phrases:
@@ -374,9 +378,7 @@ def generate_storyboard(
             for idx, (s, dur) in enumerate(zip(scenes, allocated, strict=True))
         ]
     else:
-        scenes = [
-            s.model_copy(update={"scene_index": idx + 1}) for idx, s in enumerate(scenes)
-        ]
+        scenes = [s.model_copy(update={"scene_index": idx + 1}) for idx, s in enumerate(scenes)]
 
     disclosure = parsed.affiliate_disclosure
     if eff_mode is ContentMode.PRODUCT_AD and not (disclosure and disclosure.strip()):

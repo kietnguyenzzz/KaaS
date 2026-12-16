@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import subprocess
@@ -233,10 +234,8 @@ def _stream_frames_to_ffmpeg(
         # raises OSError(22, 'Invalid argument') instead of BrokenPipeError.
         pass
     finally:
-        try:
+        with contextlib.suppress(BrokenPipeError, OSError):
             stdin_pipe.close()
-        except (BrokenPipeError, OSError):
-            pass
         # Detach stdin before communicate() so subprocess._communicate does not re-flush
         # a closed/broken pipe handle on Windows.
         proc.stdin = None
@@ -318,7 +317,7 @@ def render_storyboard_video(
                 try:
                     tts = GeminiTTSProvider(
                         api_key=settings.gemini_api_key,
-                        model=voice_profile.model or settings.gemini_tts_model,
+                        model=settings.gemini_tts_model or voice_profile.model,
                         base_url=settings.gemini_api_base_url,
                         timeout_seconds=max(settings.ai_timeout_seconds, 60.0),
                     )

@@ -190,11 +190,17 @@ class StudioAssemblyResult(BaseModel):
     render_mode: str
     image_provider: str
     video_provider: str
+    image_model: str = ""
+    video_model: str = ""
+    tts_model: str | None = None
     image_fallback_scenes: int = 0
     video_fallback_scenes: int = 0
+    fallback_reasons: list[str] = Field(default_factory=list)
+    pipeline_log: list[dict[str, object]] = Field(default_factory=list)
     identity_source: str = "vector_metadata_fallback"
     character_reference_path: Path | None = None
     character_reference_paths: list[Path] = Field(default_factory=list)
+    environment_reference_path: Path | None = None
     reference_images_used_count: int = 0
     reference_supported_by_image_provider: bool = False
     reference_supported_by_video_provider: bool = False
@@ -324,7 +330,12 @@ def _resolve_image_provider(
 ) -> ImageProvider:
     if image_provider is not None:
         return image_provider
-    if use_live_gemini and settings.gemini_api_key is not None:
+    if use_live_gemini:
+        if settings.gemini_api_key is None:
+            raise AIAuthError(
+                "Đã bật AI Production (Live Gemini) nhưng chưa cấu hình Gemini API Key (BYOK). "
+                "Không tự động fallback sang Mock."
+            )
         return GeminiImageProvider(
             api_key=settings.gemini_api_key,
             model=settings.gemini_image_model,
@@ -344,11 +355,12 @@ def _resolve_video_provider(
 ) -> VideoProvider:
     if video_provider is not None:
         return video_provider
-    if (
-        render_mode is RenderMode.OMNI_VIDEO
-        and use_live_gemini
-        and settings.gemini_api_key is not None
-    ):
+    if render_mode is RenderMode.OMNI_VIDEO and use_live_gemini:
+        if settings.gemini_api_key is None:
+            raise AIAuthError(
+                "Đã chọn Gemini Omni Video (Live AI) nhưng chưa cấu hình Gemini API Key (BYOK). "
+                "Không tự động fallback sang FFmpeg Motion."
+            )
         return GeminiOmniVideoProvider(
             api_key=settings.gemini_api_key,
             model=settings.gemini_video_model,
@@ -366,6 +378,7 @@ def assemble_studio_video(
     output_path: Path,
     render_mode: RenderMode = RenderMode.KEYFRAME_MOTION,
     secondary_character: CharacterSpec | None = None,
+    environment_image_path: Path | None = None,
     voice_profile: VoiceProfile | None = None,
     audio_path: Path | None = None,
     bgm_path: Path | None = None,
@@ -376,6 +389,7 @@ def assemble_studio_video(
     use_live_gemini: bool = False,
     require_approved: bool = True,
     allow_voice_fallback: bool = True,
+    allow_image_fallback: bool = True,
     allow_video_fallback: bool = True,
     actor: Actor | None = None,
 ) -> StudioAssemblyResult:
@@ -439,45 +453,98 @@ def assemble_studio_video(
     enc_fallback_used = False
     image_fallback_scenes = 0
     video_fallback_scenes = 0
+    fallback_reasons: list[str] = []
+    pipeline_log: list[dict[str, object]] = []
+    tts_model_used: str | None = None
     synced_sb = storyboard
+
+    def _log_step(
+        step: str,
+        *,
+        status: str,
+        provider: str,
+        model: str,
+        detail: str = "",
+        fallback: bool = False,
+    ) -> None:
+        entry: dict[str, object] = {
+            "step": step,
+            "status": status,
+            "provider": provider,
+            "model": model,
+            "fallback": fallback,
+            "detail": detail,
+        }
+        pipeline_log.append(entry)
+        log.info("studio pipeline step", extra=entry)
 
     try:
         # 1. Voice synthesis & duration sync
         if audio_path is not None:
             active_audio = perm.assert_safe_workspace_path(audio_path)
             voice_engine = "user_audio"
+            _log_step("voice_tts", status="ok", provider="user_audio", model="uploaded_audio")
         elif voice_profile is not None:
             temp_wav = work_dir / "voice.wav"
             plan = build_direction_plan_from_storyboard(storyboard)
             if voice_profile.provider == "gemini_tts" and settings.gemini_api_key is not None:
+                selected_tts_model = settings.gemini_tts_model or voice_profile.model
                 try:
                     tts = GeminiTTSProvider(
                         api_key=settings.gemini_api_key,
-                        model=voice_profile.model or settings.gemini_tts_model,
+                        model=selected_tts_model,
                         base_url=settings.gemini_api_base_url,
                         timeout_seconds=max(settings.ai_timeout_seconds, 60.0),
                     )
                     synth = tts.synthesize(plan, voice_profile, temp_wav)
                     active_audio = synth.wav_path
                     voice_engine = f"{synth.provider}:{synth.voice_name}"
+                    tts_model_used = selected_tts_model
                     voice_expressive = synth.expressive
                     synced_sb = _sync_storyboard_to_audio_duration(
                         storyboard, synth.duration_seconds
                     )
+                    _log_step(
+                        "voice_tts",
+                        status="ok",
+                        provider=synth.provider,
+                        model=selected_tts_model,
+                        detail=f"duration={synth.duration_seconds:.2f}s",
+                    )
                 except AIError as exc:
                     if not allow_voice_fallback:
                         raise
+                    reason = (
+                        f"Gemini TTS ({selected_tts_model}) lỗi: {exc}; chuyển sang Windows SAPI."
+                    )
+                    fallback_reasons.append(reason)
                     log.warning(
                         "gemini tts unavailable in studio assembly, falling back to sapi",
-                        extra={"err": str(exc)},
+                        extra={"model": selected_tts_model, "err": str(exc)},
                     )
                     synth = WindowsSAPITTSProvider().synthesize(plan, voice_profile, temp_wav)
                     active_audio = synth.wav_path
                     voice_engine = synth.provider
+                    tts_model_used = "windows-sapi-offline"
+                    _log_step(
+                        "voice_tts",
+                        status="fallback",
+                        provider=synth.provider,
+                        model="windows-sapi-offline",
+                        detail=reason,
+                        fallback=True,
+                    )
             else:
                 synth = WindowsSAPITTSProvider().synthesize(plan, voice_profile, temp_wav)
                 active_audio = synth.wav_path
                 voice_engine = synth.provider
+                tts_model_used = "windows-sapi-offline"
+                _log_step(
+                    "voice_tts",
+                    status="ok",
+                    provider=synth.provider,
+                    model="windows-sapi-offline",
+                )
         else:
             temp_wav = work_dir / "voice.wav"
             narration_text = " ".join(s.narration for s in storyboard.scenes)
@@ -486,9 +553,11 @@ def assemble_studio_video(
                 temp_wav,
                 fallback_duration_seconds=storyboard.total_duration_seconds,
             )
+            tts_model_used = "local-sapi-default"
+            _log_step("voice_tts", status="ok", provider=voice_engine, model="local-sapi-default")
 
         # 2. Character Identity Lock
-        # Priority 1: User-uploaded reference images (primary first, then secondary refs up to limit).
+        # Priority 1: User-uploaded reference images (primary first, then secondary refs).
         # Priority 2: Cached or AI-generated character sheet if NO uploaded references exist.
         # Priority 3: Vector/SVG metadata fallback when image generation is unavailable.
         uploaded_refs = resolve_character_reference_paths(
@@ -540,6 +609,23 @@ def assemble_studio_video(
                 if sr not in ref_list and len(ref_list) < MAX_REFERENCE_IMAGES:
                     ref_list.append(sr)
 
+        resolved_env_ref: Path | None = None
+        if environment_image_path is not None and environment_image_path.is_file():
+            resolved_env_ref = environment_image_path.resolve()
+            if resolved_env_ref not in ref_list and len(ref_list) < MAX_REFERENCE_IMAGES:
+                ref_list.append(resolved_env_ref)
+
+        _log_step(
+            "character_identity_lock",
+            status="ok",
+            provider=img_prov.provider_name,
+            model=img_prov.model_name,
+            detail=(
+                f"identity_source={identity_source}, refs={len(ref_list)}, "
+                f"env_ref={resolved_env_ref.name if resolved_env_ref else 'none'}"
+            ),
+        )
+
         # 3. Per-scene 2D Keyframes + Video Clips
         keyframe_paths: list[Path] = []
         clip_paths: list[Path] = []
@@ -560,29 +646,75 @@ def assemble_studio_video(
                 secondary_character=secondary_character,
                 reference_count=len(ref_list),
             )
+            if resolved_env_ref is not None:
+                scene_prompt = (
+                    f"{scene_prompt} Place the character naturally inside the attached "
+                    "environment/background reference image, matching its lighting, "
+                    "perspective, shadows, and color mood."
+                )
             if kf_path is None:
                 kf_target = work_dir / f"scene_{scene.scene_index:02d}_keyframe.png"
-                kf_path, used_img_fb = resolve_scene_background_or_keyframe(
-                    image_provider=img_prov,
-                    request=ImageGenerationRequest(
-                        prompt=scene_prompt,
-                        aspect_ratio=synced_sb.aspect_ratio.value,
-                        reference_image_paths=ref_list,
-                    ),
-                    target_path=kf_target,
-                    backgrounds_dir=settings.backgrounds_dir,
-                    scene_index=scene.scene_index,
-                )
-                if used_img_fb:
-                    image_fallback_scenes += 1
-                if kf_path is None:
-                    kf_path = _render_rasterizer_fallback_keyframe(
-                        scene=scene,
-                        character=character,
-                        aspect_ratio=synced_sb.aspect_ratio,
-                        target_path=kf_target,
-                        secondary_character=secondary_character,
+                if not allow_image_fallback:
+                    kf_res = img_prov.generate_image(
+                        ImageGenerationRequest(
+                            prompt=scene_prompt,
+                            aspect_ratio=synced_sb.aspect_ratio.value,
+                            reference_image_paths=ref_list,
+                        ),
+                        kf_target,
                     )
+                    kf_path = kf_res.image_path
+                    _log_step(
+                        f"scene_{scene.scene_index:02d}_image",
+                        status="ok",
+                        provider=kf_res.provider,
+                        model=kf_res.model,
+                        detail=f"refs={len(ref_list)}",
+                    )
+                else:
+                    kf_path, used_img_fb = resolve_scene_background_or_keyframe(
+                        image_provider=img_prov,
+                        request=ImageGenerationRequest(
+                            prompt=scene_prompt,
+                            aspect_ratio=synced_sb.aspect_ratio.value,
+                            reference_image_paths=ref_list,
+                        ),
+                        target_path=kf_target,
+                        backgrounds_dir=settings.backgrounds_dir,
+                        scene_index=scene.scene_index,
+                    )
+                    if used_img_fb:
+                        image_fallback_scenes += 1
+                        fb_reason = (
+                            f"Cảnh {scene.scene_index}: Image provider "
+                            f"{img_prov.provider_name}:{img_prov.model_name} thất bại, "
+                            "chuyển sang ảnh nền cục bộ/vector."
+                        )
+                        fallback_reasons.append(fb_reason)
+                        _log_step(
+                            f"scene_{scene.scene_index:02d}_image",
+                            status="fallback",
+                            provider="local_background_fallback",
+                            model="rasterizer-or-local-bg",
+                            detail=fb_reason,
+                            fallback=True,
+                        )
+                    else:
+                        _log_step(
+                            f"scene_{scene.scene_index:02d}_image",
+                            status="ok",
+                            provider=img_prov.provider_name,
+                            model=img_prov.model_name,
+                            detail=f"refs={len(ref_list)}",
+                        )
+                    if kf_path is None:
+                        kf_path = _render_rasterizer_fallback_keyframe(
+                            scene=scene,
+                            character=character,
+                            aspect_ratio=synced_sb.aspect_ratio,
+                            target_path=kf_target,
+                            secondary_character=secondary_character,
+                        )
             keyframe_paths.append(kf_path)
 
             clip_target = work_dir / f"scene_{scene.scene_index:02d}_clip.mp4"
@@ -601,16 +733,41 @@ def assemble_studio_video(
             try:
                 clip_res = vid_prov.generate_clip(clip_req, clip_target)
                 clip_paths.append(clip_res.clip_path)
+                _log_step(
+                    f"scene_{scene.scene_index:02d}_video",
+                    status="ok",
+                    provider=clip_res.provider,
+                    model=clip_res.model,
+                    detail=f"duration={clip_res.duration_seconds:.1f}s",
+                )
             except AIError as exc:
                 if not allow_video_fallback or isinstance(vid_prov, FFmpegMotionVideoProvider):
                     raise
+                vid_reason = (
+                    f"Cảnh {scene.scene_index}: Video model "
+                    f"{vid_prov.provider_name}:{vid_prov.model_name} lỗi ({exc}); "
+                    "chuyển sang FFmpeg Motion."
+                )
+                fallback_reasons.append(vid_reason)
                 log.warning(
                     "omni video failed for scene, falling back to ffmpeg motion",
-                    extra={"scene": scene.scene_index, "err": str(exc)},
+                    extra={
+                        "scene": scene.scene_index,
+                        "model": vid_prov.model_name,
+                        "err": str(exc),
+                    },
                 )
                 fb_res = motion_fallback.generate_clip(clip_req, clip_target)
                 clip_paths.append(fb_res.clip_path)
                 video_fallback_scenes += 1
+                _log_step(
+                    f"scene_{scene.scene_index:02d}_video",
+                    status="fallback",
+                    provider=fb_res.provider,
+                    model=fb_res.model,
+                    detail=vid_reason,
+                    fallback=True,
+                )
 
         # 4. Subtitles & optional Upper-Third Hook Banner
         write_storyboard_srt(synced_sb, temp_srt)
@@ -681,6 +838,14 @@ def assemble_studio_video(
         final_qa = qa_report.model_copy(
             update={"probe": qa_report.probe.model_copy(update={"path": resolved_out})}
         )
+        _log_step(
+            "ffmpeg_assembly",
+            status="fallback" if enc_fallback_used else "ok",
+            provider="local_ffmpeg",
+            model=encoder,
+            detail=f"clips={len(clip_paths)}, duration={final_qa.probe.duration:.2f}s",
+            fallback=enc_fallback_used,
+        )
         return StudioAssemblyResult(
             output_path=resolved_out,
             thumbnail_path=thumb_path,
@@ -689,11 +854,17 @@ def assemble_studio_video(
             render_mode=render_mode.value,
             image_provider=f"{img_prov.provider_name}:{img_prov.model_name}",
             video_provider=f"{vid_prov.provider_name}:{vid_prov.model_name}",
+            image_model=img_prov.model_name,
+            video_model=vid_prov.model_name,
+            tts_model=tts_model_used,
             image_fallback_scenes=image_fallback_scenes,
             video_fallback_scenes=video_fallback_scenes,
+            fallback_reasons=fallback_reasons,
+            pipeline_log=pipeline_log,
             identity_source=identity_source,
             character_reference_path=char_ref_path,
             character_reference_paths=ref_list,
+            environment_reference_path=resolved_env_ref,
             reference_images_used_count=len(ref_list),
             reference_supported_by_image_provider=img_prov.supports_reference_images,
             reference_supported_by_video_provider=vid_prov.supports_reference_images,

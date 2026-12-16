@@ -35,8 +35,13 @@
     skillStyles: [],
     skillStages: [],
     activeStoryboard: null,
+    activeAffiliateId: null,
     pollTimer: null,
     previewAudioUrl: null,
+    charUploadFiles: [],
+    charUploadPrimaryIdx: 0,
+    providerCapChecks: {},
+    credits: null,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -206,12 +211,34 @@
     const char = state.characters.find((c) => c.id === $("storyCharacter").value);
     if (!char) {
       box.hidden = true;
+      if ($("storyVectorUploadNotice")) $("storyVectorUploadNotice").hidden = true;
       return;
     }
-    $("storyCharMiniImg").src = char.sheet_svg_url;
+    $("storyCharMiniImg").src = char.preview_url || char.sheet_svg_url;
     $("storyCharMiniName").textContent = char.name;
-    $("storyCharMiniMeta").textContent = `${char.role || char.style} · v${char.version || 1}`;
+    const refCount = Number(char.reference_count || 0);
+    const badge = $("storyCharMiniRefBadge");
+    if (badge) {
+      badge.textContent = refCount > 0 ? `${refCount} ảnh tham chiếu` : "Vector preset";
+      badge.className = refCount > 0 ? "pill pill-success" : "pill";
+    }
+    $("storyCharMiniMeta").textContent = `${char.role || char.style} · ${char.visual_style || char.style} · v${char.version || 1}`;
     box.hidden = false;
+
+    const vecNotice = $("storyVectorUploadNotice");
+    if (vecNotice) {
+      const mode = $("storyRenderMode") ? $("storyRenderMode").value : "vector";
+      vecNotice.hidden = !(mode === "vector" && refCount > 0);
+    }
+  }
+
+  function deriveVideoStyle(contentMode, visualStyle) {
+    if (visualStyle === "minimalist_stickman") {
+      return contentMode === "storytelling" ? "stickman_storytelling" : "stickman_explainer";
+    }
+    if (visualStyle === "custom") return "custom";
+    if (contentMode === "explainer") return "general_explainer";
+    return "2d_cartoon";
   }
 
   function updateStoryCharCount() {
@@ -237,6 +264,7 @@
         bgRes,
         refsRes,
         profilesRes,
+        creditsRes,
       ] = await Promise.all([
         apiFetch("/api/health"),
         apiFetch("/api/providers"),
@@ -249,6 +277,7 @@
         apiFetch("/api/backgrounds"),
         apiFetch("/api/references"),
         apiFetch("/api/style-profiles"),
+        apiFetch("/api/billing/credits").catch(() => null),
       ]);
       state.health = health;
       state.providers = providersRes.items || [];
@@ -263,8 +292,10 @@
       state.backgrounds = bgRes || { directory: "", items: [] };
       state.references = refsRes.items || [];
       state.styleProfiles = profilesRes.items || [];
+      state.credits = creditsRes;
 
       renderShellStatus();
+      renderBillingPanel();
       renderHome();
       renderCreateDropdowns();
       renderProjects();
@@ -356,6 +387,76 @@
     }
   }
 
+  function renderBillingPanel() {
+    const c = state.credits;
+    const pill = $("creditBalancePill");
+    if (pill && c) {
+      const modeTag = c.mode === "credit_enforced" ? "Credit" : "BYOK";
+      pill.innerHTML = `<span>${esc(modeTag)}: <strong>${esc(c.balance)}</strong> cr</span>`;
+    }
+    if (!c) return;
+    if ($("billingWalletBalanceBadge")) {
+      $("billingWalletBalanceBadge").textContent = `Số dư: ${c.balance} credit (${
+        c.mode === "credit_enforced" ? "Đang bật thu Credit" : "BYOK nội bộ"
+      })`;
+    }
+    if ($("billingModeSelect")) $("billingModeSelect").value = c.mode || "byok_free";
+    const r = c.rates || {};
+    if ($("rateKeyframeInput")) $("rateKeyframeInput").value = r.keyframe_motion_per_scene ?? 2;
+    if ($("rateOmniInput")) $("rateOmniInput").value = r.omni_video_per_scene ?? 5;
+    if ($("rateTtsInput")) $("rateTtsInput").value = r.tts_per_30s ?? 1;
+
+    const listEl = $("creditLedgerList");
+    if (listEl) {
+      const txs = c.transactions || [];
+      listEl.innerHTML = txs.length
+        ? txs
+            .map(
+              (tx) => `
+            <div class="list-item">
+              <div class="list-item-main">
+                <div class="list-item-title">${esc(tx.tx_type.toUpperCase())} · ${tx.delta >= 0 ? "+" : ""}${esc(tx.delta)} credit (Số dư: ${esc(tx.balance_after)})</div>
+                <div class="list-item-meta">${esc(tx.note || "")} · ${esc(formatTime(tx.created_at))}</div>
+              </div>
+              <span class="pill ${tx.delta >= 0 ? "pill-success" : "pill-warn"}">${tx.delta >= 0 ? "+" : ""}${esc(tx.delta)}</span>
+            </div>`
+            )
+            .join("")
+        : `<div class="help-text">Chưa có giao dịch credit nào.</div>`;
+    }
+    updateStoryCreditEstimate();
+  }
+
+  async function updateStoryCreditEstimate() {
+    const badge = $("storyCreditEstimate");
+    const sb = state.activeStoryboard;
+    if (!badge || !sb) return;
+    const renderMode = $("storyRenderMode") ? $("storyRenderMode").value : "vector";
+    const livePref = $("storyLiveGemini") ? $("storyLiveGemini").value : "auto";
+    const useLive = livePref === "true" || (livePref === "auto" && renderMode !== "vector");
+    try {
+      const est = await apiFetch("/api/billing/estimate", {
+        method: "POST",
+        body: JSON.stringify({
+          render_mode: renderMode,
+          scenes_count: (sb.scenes || []).length || 1,
+          duration_seconds: Number(sb.total_duration_seconds || 30),
+          use_live_gemini: useLive,
+          voice_profile_id: $("storyVoice") ? $("storyVoice").value || null : null,
+        }),
+      });
+      if (est.mode === "credit_enforced") {
+        badge.textContent = `Chi phí: ${est.estimated_credits} credit (Số dư: ${est.current_balance})`;
+        badge.className = est.sufficient ? "pill pill-cyan" : "pill pill-warn";
+      } else {
+        badge.textContent = `Ước tính: ${est.estimated_credits} credit (BYOK: 0 trừ ví)`;
+        badge.className = "pill pill-cyan";
+      }
+    } catch (_) {
+      // ignore
+    }
+  }
+
   function renderHome() {
     const totalProj = state.projects.length + state.storyboards.length;
     const pendingCount =
@@ -434,7 +535,10 @@
     const charSel = $("storyCharacter");
     const prevChar = charSel.value;
     charSel.innerHTML = state.characters
-      .map((c) => `<option value="${esc(c.id)}">${esc(c.name)} (${esc(c.style)})</option>`)
+      .map((c) => {
+        const refTag = Number(c.reference_count || 0) > 0 ? `${c.reference_count} ảnh` : c.style;
+        return `<option value="${esc(c.id)}">${esc(c.name)} (${esc(refTag)})</option>`;
+      })
       .join("");
     if (prevChar && state.characters.some((c) => c.id === prevChar)) charSel.value = prevChar;
     updateStoryCharPreview();
@@ -471,6 +575,16 @@
       const prev = sel.value;
       sel.innerHTML = profileOpts;
       if (prev && state.styleProfiles.some((sp) => sp.id === prev)) sel.value = prev;
+    }
+
+    const envBgSel = $("storyEnvBackground");
+    if (envBgSel) {
+      const prevBg = envBgSel.value;
+      const bgFiles = (state.backgrounds && state.backgrounds.items) || [];
+      envBgSel.innerHTML =
+        `<option value="">— Để AI tự thiết kế bối cảnh theo kịch bản —</option>` +
+        bgFiles.map((f) => `<option value="${esc(f)}">${esc(f)}</option>`).join("");
+      if (prevBg && bgFiles.includes(prevBg)) envBgSel.value = prevBg;
     }
   }
 
@@ -673,28 +787,36 @@
     // Characters
     const charsGrid = $("charactersGrid");
     if (!state.characters.length) {
-      charsGrid.innerHTML = `<div class="empty-state"><h4>Chưa có nhân vật</h4></div>`;
+      charsGrid.innerHTML = `<div class="empty-state"><h4>Chưa có nhân vật</h4><p>Hãy tải ảnh nhân vật ở khung phía trên để bắt đầu.</p></div>`;
     } else {
       charsGrid.innerHTML = state.characters
-        .map(
-          (c) => `
+        .map((c) => {
+          const refCount = Number(c.reference_count || 0);
+          const previewSrc = c.preview_url || c.sheet_svg_url;
+          const refPill =
+            refCount > 0
+              ? `<span class="pill pill-success">${esc(refCount)} ảnh tham chiếu</span>`
+              : `<span class="pill">Vector mẫu</span>`;
+          return `
           <div class="char-card">
-            <div class="char-preview">
-              <img src="${esc(c.sheet_svg_url)}" alt="${esc(c.name)}" loading="lazy">
+            <div class="char-preview" style="cursor:pointer;" data-inspect-char="${esc(c.id)}">
+              <img src="${esc(previewSrc)}" alt="${esc(c.name)}" loading="lazy">
             </div>
             <div class="char-body">
-              <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap;">
                 <strong>${esc(c.name)}</strong>
-                <span class="pill">${esc(c.species_type || c.style)}</span>
+                ${refPill}
               </div>
-              <div class="help-text">${esc(c.role || "")} · v${esc(c.version || 1)}</div>
-              <div style="display:flex; gap:6px; margin-top:auto;">
+              <div class="help-text">${esc(c.role || "")} · ${esc(c.visual_style || c.species_type || c.style)} · v${esc(c.version || 1)}</div>
+              <div class="help-text" style="font-size:11.5px;">Cập nhật: ${esc(formatTime(c.updated_at || c.created_at))}</div>
+              <div style="display:flex; gap:6px; margin-top:auto; flex-wrap:wrap;">
+                <button class="btn btn-primary btn-sm" type="button" data-inspect-char="${esc(c.id)}">Chi tiết &amp; Ảnh</button>
                 <button class="btn btn-secondary btn-sm" type="button" data-dup-char="${esc(c.id)}">Nhân bản</button>
                 <button class="btn btn-danger btn-sm" type="button" data-del-char="${esc(c.id)}" data-del-name="${esc(c.name)}">Xóa</button>
               </div>
             </div>
-          </div>`
-        )
+          </div>`;
+        })
         .join("");
     }
 
@@ -737,10 +859,26 @@
 
     // Backgrounds
     $("bgDirLabel").textContent = `Thư mục: ${state.backgrounds.directory || "storage/assets/backgrounds"}`;
-    const bgItems = state.backgrounds.items || [];
-    $("backgroundsList").innerHTML = bgItems.length
-      ? bgItems.map((f) => `<div class="list-item"><div class="list-item-title">${esc(f)}</div></div>`).join("")
-      : `<div class="empty-state"><h4>Chưa có ảnh bối cảnh cục bộ</h4><p>Thêm file .png / .jpg vào thư mục bối cảnh trên để dùng trong Storyboard.</p></div>`;
+    const bgDetails =
+      (state.backgrounds && state.backgrounds.details) ||
+      ((state.backgrounds && state.backgrounds.items) || []).map((f) => ({
+        filename: f,
+        url: `/api/backgrounds/${encodeURIComponent(f)}`,
+        size_bytes: 0,
+      }));
+    $("backgroundsList").innerHTML = bgDetails.length
+      ? bgDetails
+          .map(
+            (bg) => `
+          <div class="char-ref-tile">
+            <img src="${esc(bg.url)}" alt="${esc(bg.filename)}" loading="lazy">
+            <div style="font-size:12px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="${esc(bg.filename)}">${esc(bg.filename)}</div>
+            <div class="help-text" style="font-size:11px;">${bg.size_bytes ? esc(formatBytesShort(bg.size_bytes)) : "Ảnh nền cục bộ"}</div>
+            <button class="btn btn-danger btn-sm" style="margin-top:auto;" type="button" data-del-bg="${esc(bg.filename)}">Xóa ảnh</button>
+          </div>`
+          )
+          .join("")
+      : `<div class="empty-state" style="grid-column:1/-1;"><h4>Chưa có ảnh bối cảnh cục bộ</h4><p>Tải ảnh .png / .jpg / .webp ở khung trên để dùng làm môi trường tham chiếu cho AI.</p></div>`;
   }
 
   function renderReviewAndQueue() {
@@ -820,6 +958,37 @@
               <div class="list-item-meta">
                 Phương thức: <strong>${esc(methodLabel)}</strong> · Giai đoạn: ${esc(job.stage || job.status)} · Lần thử #${esc(job.attempt || 1)}
               </div>
+              ${
+                res.image_model || res.video_model || res.tts_model
+                  ? `<div class="list-item-meta" style="margin-top:3px;">
+                      Models thực tế: IMAGE=<code>${esc(res.image_model || "—")}</code> · VIDEO=<code>${esc(res.video_model || "—")}</code> · TTS=<code>${esc(res.tts_model || "—")}</code>${
+                        res.environment_reference_used
+                          ? ` · Bối cảnh=<code>${esc(res.environment_reference_used)}</code>`
+                          : ""
+                      }
+                    </div>`
+                  : ""
+              }
+              ${
+                (res.fallback_reasons || []).length
+                  ? `<div class="notice-banner notice-banner-warn" style="margin-top:6px;"><strong>Fallback đã xảy ra:</strong> ${esc(res.fallback_reasons.join(" | "))}</div>`
+                  : ""
+              }
+              ${
+                (res.pipeline_log || []).length
+                  ? `<details class="advanced-box" style="margin-top:8px;">
+                      <summary>Nhật ký Pipeline từng bước (${res.pipeline_log.length} bước)</summary>
+                      <div style="font-size:12px; display:flex; flex-direction:column; gap:4px; margin-top:6px;">
+                        ${res.pipeline_log
+                          .map(
+                            (st) =>
+                              `<div><code>${esc(st.step)}</code> [${esc(st.status)}] → <strong>${esc(st.provider)}</strong> (${esc(st.model)})${st.detail ? ` — ${esc(st.detail)}` : ""}</div>`
+                          )
+                          .join("")}
+                      </div>
+                    </details>`
+                  : ""
+              }
               ${job.error ? `<div class="help-text" style="color:var(--danger); margin-top:4px;">${esc(job.error)}</div>` : ""}
             </div>
             <div class="list-item-actions">
@@ -985,6 +1154,18 @@
             </div>
             <button class="btn btn-secondary btn-sm" type="button" data-test-provider="${esc(p.id)}">Kiểm tra kết nối (Miễn phí)</button>
           </div>
+          ${
+            state.providerCapChecks[p.id]
+              ? `<div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:10px; padding-top:10px; border-top:1px solid var(--border);">
+                  ${Object.entries(state.providerCapChecks[p.id])
+                    .map(
+                      ([cap, info]) =>
+                        `<span class="pill ${info.ok ? "pill-success" : "pill-warn"}" title="${esc(info.message || "")}">${esc(cap.toUpperCase())}: ${esc(info.model)} (${info.ok ? "OK" : esc(info.status || "Lỗi")})</span>`
+                    )
+                    .join("")}
+                </div>`
+              : ""
+          }
         </div>`;
       })
       .join("");
@@ -1169,6 +1350,12 @@
         return;
       }
 
+      const inspectChar = e.target.closest("[data-inspect-char]");
+      if (inspectChar) {
+        openCharacterDetailModal(inspectChar.dataset.inspectChar);
+        return;
+      }
+
       const dupChar = e.target.closest("[data-dup-char]");
       if (dupChar) {
         handleDuplicateCharacter(dupChar.dataset.dupChar);
@@ -1178,6 +1365,22 @@
       const delChar = e.target.closest("[data-del-char]");
       if (delChar) {
         confirmDeleteCharacter(delChar.dataset.delChar, delChar.dataset.delName);
+        return;
+      }
+
+      const delBg = e.target.closest("[data-del-bg]");
+      if (delBg) {
+        (async () => {
+          try {
+            await apiFetch(`/api/backgrounds/${encodeURIComponent(delBg.dataset.delBg)}`, {
+              method: "DELETE",
+            });
+            toast("Đã xóa ảnh bối cảnh.", "success");
+            await refreshAll();
+          } catch (err) {
+            toast(`Xóa ảnh bối cảnh thất bại: ${err.message}`, "error");
+          }
+        })();
         return;
       }
 
@@ -1395,8 +1598,50 @@
 
     // Forms & Duration Controls
     $("storyCharacter").addEventListener("change", updateStoryCharPreview);
+    if ($("storyRenderMode")) {
+      $("storyRenderMode").addEventListener("change", () => {
+        updateStoryCharPreview();
+        updateStoryCreditEstimate();
+      });
+    }
+    if ($("storyLiveGemini")) {
+      $("storyLiveGemini").addEventListener("change", updateStoryCreditEstimate);
+    }
+    if ($("storyVoice")) {
+      $("storyVoice").addEventListener("change", updateStoryCreditEstimate);
+    }
+    if ($("bulkDeleteProjectsBtn")) {
+      $("bulkDeleteProjectsBtn").addEventListener("click", confirmBulkDeleteProjects);
+    }
+    if ($("bulkDeleteRendersBtn")) {
+      $("bulkDeleteRendersBtn").addEventListener("click", confirmBulkDeleteRenders);
+    }
+    if ($("bulkDeleteBgsBtn")) {
+      $("bulkDeleteBgsBtn").addEventListener("click", confirmBulkDeleteBackgrounds);
+    }
+    if ($("billingTopup100Btn")) {
+      $("billingTopup100Btn").addEventListener("click", () => handleTopupCredits(100));
+    }
+    if ($("billingTopup500Btn")) {
+      $("billingTopup500Btn").addEventListener("click", () => handleTopupCredits(500));
+    }
+    if ($("saveBillingConfigBtn")) {
+      $("saveBillingConfigBtn").addEventListener("click", handleSaveBillingConfig);
+    }
+    if ($("storyQuickImportCharBtn")) {
+      $("storyQuickImportCharBtn").addEventListener("click", openQuickImportCharacterModal);
+    }
     $("storyTopic").addEventListener("input", updateStoryCharCount);
     $("storyNotes").addEventListener("input", updateStoryCharCount);
+
+    // Character Studio Upload-First Dropzone
+    bindCharUploadWidget({
+      dropzoneId: "charUploadDropzone",
+      inputId: "charUploadInput",
+      browseBtnId: "charBrowseFilesBtn",
+      clearBtnId: "charImportClearBtn",
+      formId: "charImportForm",
+    });
     if ($("storyDurationInput")) {
       $("storyDurationInput").addEventListener("input", updateDurationEstimate);
     }
@@ -1452,11 +1697,46 @@
       updateStoryCharCount();
     });
     $("storyCreateForm").addEventListener("submit", handleCreateStoryboard);
+    if ($("storySaveScenesBtn")) {
+      $("storySaveScenesBtn").addEventListener("click", handleSaveStoryboardScenes);
+    }
     $("storyApproveAndRenderBtn").addEventListener("click", handleApproveAndRenderStoryboard);
     $("affiliateCreateForm").addEventListener("submit", handleCreateAffiliate);
+    if ($("affRenderVideoBtn")) {
+      $("affRenderVideoBtn").addEventListener("click", handleRenderAffiliateVideo);
+    }
     $("manualCharForm").addEventListener("submit", handleCreateManualCharacter);
     $("productImportForm").addEventListener("submit", handleImportProduct);
     $("voicePreviewForm").addEventListener("submit", handleVoicePreview);
+    const bgUploadForm = $("bgUploadForm");
+    if (bgUploadForm) {
+      bgUploadForm.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const inp = $("bgUploadInput");
+        if (!inp || !inp.files || !inp.files.length) {
+          toast("Vui lòng chọn ít nhất 1 ảnh bối cảnh (PNG/JPG/WEBP).", "error");
+          return;
+        }
+        const btn = $("bgUploadBtn");
+        btn.disabled = true;
+        btn.textContent = "Đang tải lên...";
+        try {
+          const fd = new FormData();
+          Array.from(inp.files).forEach((f) => fd.append("files", f, f.name));
+          const res = await fetch("/api/backgrounds/upload", { method: "POST", body: fd });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+          inp.value = "";
+          toast(`Đã tải lên ${data.count} ảnh bối cảnh thành công!`, "success");
+          await refreshAll();
+        } catch (err) {
+          toast(`Tải ảnh bối cảnh thất bại: ${err.message}`, "error");
+        } finally {
+          btn.disabled = false;
+          btn.textContent = "Tải lên bối cảnh";
+        }
+      });
+    }
 
     window.addEventListener("hashchange", () => {
       const hash = window.location.hash.replace(/^#/, "") || "home";
@@ -1542,15 +1822,21 @@
     try {
       const durVal = $("storyDurationInput") ? Number($("storyDurationInput").value) : 30;
       const styleProfId = $("storyStyleProfile") ? $("storyStyleProfile").value : "";
+      const styleProfScope = $("storyStyleProfileScope") ? $("storyStyleProfileScope").value : "visual_only";
+      const contentMode = $("storyContentMode") ? $("storyContentMode").value : "storytelling";
+      const visualStyle = $("storyVisualStyle") ? $("storyVisualStyle").value : "2d_cartoon";
       const payload = {
         topic: $("storyTopic").value.trim(),
-        video_style: $("storyStyle").value,
+        video_style: deriveVideoStyle(contentMode, visualStyle),
+        content_mode: contentMode,
+        visual_style: visualStyle,
         language: $("storyLanguage").value,
         character_id: $("storyCharacter").value || "kay_explainer",
         voice_profile_id: $("storyVoice").value || null,
         aspect_ratio: $("storyAspect").value,
         target_duration_seconds: Math.max(10, Math.min(600, durVal || 30)),
         style_profile_id: styleProfId || null,
+        style_profile_scope: styleProfScope,
         notes: $("storyNotes").value.trim() || null,
       };
       const prov = $("storyProvider").value;
@@ -1562,23 +1848,55 @@
       });
       state.activeStoryboard = sb;
       $("storyPlanTitle").textContent = sb.title;
-      const targetStr = sb.target_duration_seconds ? ` / Mục tiêu ${sb.target_duration_seconds}s` : "";
+      const actualDur =
+        sb.total_duration_seconds != null
+          ? Number(sb.total_duration_seconds).toFixed(1)
+          : (sb.scenes || []).reduce((acc, s) => acc + Number(s.duration_seconds || 0), 0).toFixed(1);
+      const targetStr = sb.target_duration_seconds ? `Mục tiêu ${sb.target_duration_seconds}s · ` : "";
       const profStr = sb.style_profile_name ? ` · Style: ${sb.style_profile_name}` : "";
-      $("storyPlanMeta").textContent = `${sb.scenes.length} cảnh · ${sb.total_duration_seconds}s${targetStr}${profStr} · Provider: ${sb.provider} (${sb.model})`;
+      const modeLabel = sb.content_mode === "explainer" ? "Explainer" : "Storytelling";
+      $("storyPlanMeta").textContent = `${modeLabel} (${sb.visual_style || sb.video_style}) · ${sb.scenes.length} cảnh · ${targetStr}Thực tế ${actualDur}s${profStr} · Provider: ${sb.provider} (${sb.model})`;
+      if ($("storyMockNotice")) {
+        $("storyMockNotice").hidden = !(sb.is_mock || sb.provider === "mock");
+      }
       $("storyScenesList").innerHTML = sb.scenes
-        .map(
-          (sc) => `
-          <div class="scene-card">
+        .map((sc, idx) => {
+          const beatTag = sc.story_beat ? `<span class="scene-beat-pill">${esc(sc.story_beat)}</span>` : "";
+          const actionText = sc.character_action || "";
+          const envText = sc.environment_prompt || "";
+          const sfxText = sc.sound_effects ? ` · SFX: ${esc(sc.sound_effects)}` : "";
+          return `
+          <div class="scene-card" data-scene-idx="${idx}">
             <div class="scene-head">
-              <span>Cảnh ${esc(sc.scene_index)} (${esc(sc.duration_seconds)}s)</span>
-              <span class="pill">${esc(sc.pose)} · ${esc(sc.expression)}</span>
+              <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                <strong>Cảnh ${esc(sc.scene_index)}</strong>
+                ${beatTag}
+                <label style="font-size:12px; display:inline-flex; align-items:center; gap:4px;">
+                  Thời lượng:
+                  <input type="number" class="scene-edit-dur" data-scene-idx="${idx}" min="1.5" max="30" step="0.5" value="${esc(sc.duration_seconds)}" style="width:68px; padding:3px 6px;">s
+                </label>
+              </div>
+              <span class="pill">${esc(sc.pose)} · ${esc(sc.expression)} · ${esc(sc.camera || "static")}${sfxText}</span>
             </div>
-            <div>${esc(sc.narration)}</div>
-            <div class="help-text" style="margin-top:4px;">Bối cảnh: ${esc(sc.background_theme || "—")} · Camera: ${esc(sc.camera || "static")}</div>
-          </div>`
-        )
+            <div class="field" style="margin-top:8px;">
+              <label style="font-size:11.5px;">Lời thoại / Lời kể</label>
+              <textarea class="scene-edit-narration" data-scene-idx="${idx}" rows="2">${esc(sc.narration)}</textarea>
+            </div>
+            <div class="form-grid" style="margin-top:6px;">
+              <div class="field">
+                <label style="font-size:11.5px;">Hành động nhân vật</label>
+                <input type="text" class="scene-edit-action" data-scene-idx="${idx}" value="${esc(actionText)}" placeholder="Mô tả hành động...">
+              </div>
+              <div class="field">
+                <label style="font-size:11.5px;">Bối cảnh &amp; Ánh sáng</label>
+                <input type="text" class="scene-edit-env" data-scene-idx="${idx}" value="${esc(envText)}" placeholder="Mô tả bối cảnh cảnh này...">
+              </div>
+            </div>
+          </div>`;
+        })
         .join("");
       $("storyPlanResult").hidden = false;
+      updateStoryCreditEstimate();
       toast("Đã tạo Storyboard thành công! Hãy kiểm tra các cảnh rồi bấm Duyệt & Render.", "success");
       await refreshAll();
     } catch (err) {
@@ -1586,6 +1904,51 @@
     } finally {
       btn.disabled = false;
       btn.textContent = "1. Tạo Kế hoạch & Storyboard";
+    }
+  }
+
+  async function handleSaveStoryboardScenes() {
+    const sb = state.activeStoryboard;
+    if (!sb) return;
+    const btn = $("storySaveScenesBtn");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Đang lưu...";
+    }
+    try {
+      const updatedScenes = (sb.scenes || []).map((sc, idx) => {
+        const durEl = qs(`.scene-edit-dur[data-scene-idx="${idx}"]`);
+        const narEl = qs(`.scene-edit-narration[data-scene-idx="${idx}"]`);
+        const actEl = qs(`.scene-edit-action[data-scene-idx="${idx}"]`);
+        const envEl = qs(`.scene-edit-env[data-scene-idx="${idx}"]`);
+        const newDur = Math.max(1.5, Math.min(30, Number(durEl ? durEl.value : sc.duration_seconds) || sc.duration_seconds));
+        const newNar = (narEl ? narEl.value : sc.narration).trim() || sc.narration;
+        return {
+          ...sc,
+          duration_seconds: newDur,
+          narration: newNar,
+          character_action: (actEl ? actEl.value : sc.character_action || "").trim() || null,
+          environment_prompt: (envEl ? envEl.value : sc.environment_prompt || "").trim() || null,
+        };
+      });
+      const saved = await apiFetch(`/api/storyboards/${encodeURIComponent(sb.id)}`, {
+        method: "PUT",
+        body: JSON.stringify({ scenes: updatedScenes }),
+      });
+      state.activeStoryboard = saved;
+      const targetStr = saved.target_duration_seconds ? `Mục tiêu ${saved.target_duration_seconds}s · ` : "";
+      const profStr = saved.style_profile_name ? ` · Style: ${saved.style_profile_name}` : "";
+      const modeLabel = saved.content_mode === "explainer" ? "Explainer" : "Storytelling";
+      $("storyPlanMeta").textContent = `${modeLabel} (${saved.visual_style || saved.video_style}) · ${saved.scenes.length} cảnh · ${targetStr}Thực tế ${Number(saved.total_duration_seconds).toFixed(1)}s${profStr} · Provider: ${saved.provider} (${saved.model})`;
+      toast("Đã lưu chỉnh sửa các cảnh Storyboard!", "success");
+      await refreshAll();
+    } catch (err) {
+      toast(`Lưu chỉnh sửa thất bại: ${err.message}`, "error");
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "Lưu chỉnh sửa cảnh";
+      }
     }
   }
 
@@ -1606,13 +1969,19 @@
           }),
         });
       }
+      const renderMode = $("storyRenderMode").value;
+      const livePref = $("storyLiveGemini") ? $("storyLiveGemini").value : "auto";
+      const useLiveGemini =
+        livePref === "true" || (livePref === "auto" && renderMode !== "vector");
       await apiFetch(`/api/storyboards/${encodeURIComponent(sb.id)}/render`, {
         method: "POST",
         body: JSON.stringify({
           voice_profile_id: $("storyVoice").value || sb.voice_profile_id,
-          render_mode: $("storyRenderMode").value,
+          render_mode: renderMode,
+          environment_background: $("storyEnvBackground") ? $("storyEnvBackground").value || null : null,
           hook_banner: $("storyHookBanner").value.trim() || null,
-          use_live_gemini: $("storyLiveGemini").value === "true",
+          use_live_gemini: useLiveGemini,
+          allow_fallback: false,
           fps: Number($("storyFps").value || 24),
         }),
       });
@@ -1658,6 +2027,7 @@
         method: "POST",
         body: JSON.stringify(payload),
       });
+      state.activeAffiliateId = res.id;
       const pkg = res.package || {};
       const research = pkg.research || {};
       $("affResultTitle").textContent = res.product_name;
@@ -1670,13 +2040,48 @@
         )}</pre>
         <p class="help-text"><strong>Tiết lộ Affiliate:</strong> ${esc((pkg.script && pkg.script.affiliate_disclosure) || "")}</p>`;
       $("affResultBox").hidden = false;
-      toast("Đã tạo gói nội dung Affiliate! Chuyển sang Duyệt để phê duyệt.", "success");
+      toast("Đã tạo gói nội dung Affiliate! Bạn có thể bấm '2. Duyệt & Tạo Video Affiliate' ngay.", "success");
       await refreshAll();
     } catch (err) {
       toast(`Tạo nội dung Affiliate thất bại: ${err.message}`, "error");
     } finally {
       btn.disabled = false;
-      btn.textContent = "Tạo gói nội dung Affiliate";
+      btn.textContent = "Tạo gói Affiliate";
+    }
+  }
+
+  async function handleRenderAffiliateVideo() {
+    const pkgId = state.activeAffiliateId;
+    if (!pkgId) {
+      toast("Hãy tạo gói nội dung Affiliate trước khi render video.", "error");
+      return;
+    }
+    const btn = $("affRenderVideoBtn");
+    btn.disabled = true;
+    btn.textContent = "Đang đưa vào hàng đợi Video...";
+    try {
+      const mode = $("affRenderMode") ? $("affRenderMode").value : "keyframe_motion";
+      const charId = $("storyCharacter") ? $("storyCharacter").value || "milo_cartoon" : "milo_cartoon";
+      const voiceId = $("storyVoice") ? $("storyVoice").value || "vi_energetic_kore" : "vi_energetic_kore";
+      await apiFetch(`/api/projects/${encodeURIComponent(pkgId)}/render-video`, {
+        method: "POST",
+        body: JSON.stringify({
+          render_mode: mode,
+          character_id: charId,
+          voice_profile_id: voiceId,
+          use_live_gemini: mode !== "vector",
+          allow_fallback: false,
+          approve_now: true,
+        }),
+      });
+      toast("Đã duyệt gói Affiliate và đưa Video vào hàng đợi Render!", "success");
+      await refreshAll();
+      navigate("review");
+    } catch (err) {
+      toast(`Không thể tạo Video Affiliate: ${err.message}`, "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "2. Duyệt & Tạo Video Affiliate";
     }
   }
 
@@ -1839,6 +2244,541 @@
     } catch (err) {
       toast(`Không thể tạo nhân vật: ${err.message}`, "error");
     }
+  }
+
+  const CHAR_ALLOWED_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp"]);
+  const CHAR_MAX_FILES = 6;
+  const CHAR_MAX_BYTES = 5 * 1024 * 1024;
+
+  function formatBytesShort(bytes) {
+    const n = Number(bytes || 0);
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
+  function validateStagedCharFiles(incomingFiles, currentList) {
+    const next = [...currentList];
+    const errors = [];
+    for (const file of Array.from(incomingFiles || [])) {
+      if (next.length >= CHAR_MAX_FILES) {
+        errors.push(`Tối đa ${CHAR_MAX_FILES} ảnh tham chiếu cho mỗi nhân vật.`);
+        break;
+      }
+      const lower = (file.name || "").toLowerCase();
+      const ext = lower.includes(".") ? lower.slice(lower.lastIndexOf(".")) : "";
+      if (!CHAR_ALLOWED_EXTS.has(ext)) {
+        errors.push(`File '${file.name}' không được hỗ trợ (chỉ nhận PNG, JPG/JPEG, WEBP).`);
+        continue;
+      }
+      if (file.size <= 0) {
+        errors.push(`File '${file.name}' bị rỗng.`);
+        continue;
+      }
+      if (file.size > CHAR_MAX_BYTES) {
+        errors.push(`File '${file.name}' vượt quá 5 MB (${formatBytesShort(file.size)}).`);
+        continue;
+      }
+      next.push(file);
+    }
+    return { files: next, errors };
+  }
+
+  function renderCharUploadPreviews() {
+    const grid = $("charUploadPreviewGrid");
+    if (!grid) return;
+    if (!state.charUploadFiles.length) {
+      grid.hidden = true;
+      grid.innerHTML = "";
+      return;
+    }
+    if (state.charUploadPrimaryIdx >= state.charUploadFiles.length) {
+      state.charUploadPrimaryIdx = 0;
+    }
+    grid.hidden = false;
+    grid.innerHTML = state.charUploadFiles
+      .map((file, idx) => {
+        const url = URL.createObjectURL(file);
+        const isPrimary = idx === state.charUploadPrimaryIdx;
+        return `
+        <div class="char-upload-thumb ${isPrimary ? "is-primary" : ""}">
+          <img src="${esc(url)}" alt="${esc(file.name)}">
+          <div style="font-size:12px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="${esc(file.name)}">${esc(file.name)}</div>
+          <div class="help-text" style="font-size:11px;">${esc(formatBytesShort(file.size))}</div>
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:4px; margin-top:auto;">
+            <label style="display:flex; align-items:center; gap:4px; font-size:11.5px; cursor:pointer;">
+              <input type="radio" name="charPrimaryRadio" value="${idx}" ${isPrimary ? "checked" : ""}> Ảnh chính
+            </label>
+            <button type="button" class="btn btn-ghost btn-sm" style="padding:2px 6px; font-size:11px;" data-remove-staged-char-img="${idx}">Xóa</button>
+          </div>
+        </div>`;
+      })
+      .join("");
+
+    qsa('input[name="charPrimaryRadio"]', grid).forEach((radio) => {
+      radio.addEventListener("change", () => {
+        state.charUploadPrimaryIdx = Number(radio.value) || 0;
+        renderCharUploadPreviews();
+      });
+    });
+    qsa("[data-remove-staged-char-img]", grid).forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const idx = Number(btn.dataset.removeStagedCharImg);
+        state.charUploadFiles.splice(idx, 1);
+        if (state.charUploadPrimaryIdx >= state.charUploadFiles.length) {
+          state.charUploadPrimaryIdx = Math.max(0, state.charUploadFiles.length - 1);
+        }
+        renderCharUploadPreviews();
+      });
+    });
+  }
+
+  function showCharImportFeedback(kind, text) {
+    const el = $("charImportFeedback");
+    if (!el) return;
+    if (!text) {
+      el.hidden = true;
+      el.innerHTML = "";
+      return;
+    }
+    const cls = kind === "error" ? "notice-banner-warn" : "notice-banner-info";
+    el.hidden = false;
+    el.innerHTML = `<div class="notice-banner ${cls}">${esc(text)}</div>`;
+  }
+
+  function bindCharUploadWidget({ dropzoneId, inputId, browseBtnId, clearBtnId, formId }) {
+    const dropzone = $(dropzoneId);
+    const input = $(inputId);
+    const browseBtn = $(browseBtnId);
+    const clearBtn = $(clearBtnId);
+    const form = $(formId);
+    if (!dropzone || !input || !form) return;
+
+    const addFiles = (fileList) => {
+      const { files, errors } = validateStagedCharFiles(fileList, state.charUploadFiles);
+      state.charUploadFiles = files;
+      renderCharUploadPreviews();
+      if (errors.length) {
+        showCharImportFeedback("error", errors.join(" "));
+      } else {
+        showCharImportFeedback("", "");
+      }
+    };
+
+    if (browseBtn) {
+      browseBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        input.click();
+      });
+    }
+    dropzone.addEventListener("click", () => input.click());
+    dropzone.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        input.click();
+      }
+    });
+    dropzone.addEventListener("dragover", (ev) => {
+      ev.preventDefault();
+      dropzone.classList.add("dragover");
+    });
+    dropzone.addEventListener("dragleave", () => dropzone.classList.remove("dragover"));
+    dropzone.addEventListener("drop", (ev) => {
+      ev.preventDefault();
+      dropzone.classList.remove("dragover");
+      if (ev.dataTransfer && ev.dataTransfer.files) addFiles(ev.dataTransfer.files);
+    });
+    input.addEventListener("change", () => {
+      if (input.files) addFiles(input.files);
+      input.value = "";
+    });
+    if (clearBtn) {
+      clearBtn.addEventListener("click", () => {
+        state.charUploadFiles = [];
+        state.charUploadPrimaryIdx = 0;
+        renderCharUploadPreviews();
+        showCharImportFeedback("", "");
+      });
+    }
+    form.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      if (!state.charUploadFiles.length) {
+        showCharImportFeedback("error", "Vui lòng chọn ít nhất 1 ảnh tham chiếu nhân vật (PNG/JPG/WEBP).");
+        return;
+      }
+      const btn = $("charImportSubmitBtn");
+      btn.disabled = true;
+      btn.textContent = "Đang tải lên & lưu...";
+      showCharImportFeedback("", "");
+      try {
+        const fd = new FormData();
+        state.charUploadFiles.forEach((f) => fd.append("files", f, f.name));
+        fd.append("name", ($("charImportName").value || "").trim());
+        fd.append("role", ($("charImportRole").value || "Nhân vật chính").trim());
+        fd.append("description", ($("charImportDesc").value || "").trim());
+        fd.append("personality", ($("charImportPersonality").value || "").trim());
+        fd.append("visual_style", $("charImportVisualStyle").value || "2d_cartoon");
+        fd.append("primary_index", String(state.charUploadPrimaryIdx || 0));
+
+        const res = await fetch("/api/characters/import", { method: "POST", body: fd });
+        const payload = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(payload.detail || `HTTP ${res.status}`);
+        }
+        state.charUploadFiles = [];
+        state.charUploadPrimaryIdx = 0;
+        renderCharUploadPreviews();
+        form.reset();
+        toast(`Đã lưu nhân vật '${payload.name}' với ${payload.reference_count} ảnh tham chiếu!`, "success");
+        await refreshAll();
+      } catch (err) {
+        showCharImportFeedback("error", err.message || "Tải ảnh nhân vật thất bại.");
+        toast(`Import nhân vật thất bại: ${err.message}`, "error");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Save to Character Library";
+      }
+    });
+  }
+
+  async function openCharacterDetailModal(charId) {
+    try {
+      const c = await apiFetch(`/api/characters/${encodeURIComponent(charId)}`);
+      const assets = c.reference_assets || [];
+      const galleryHtml = assets.length
+        ? `<div class="char-ref-gallery">
+            ${assets
+              .map(
+                (a) => `
+              <div class="char-ref-tile ${a.is_primary ? "is-primary" : ""}">
+                <img src="${esc(a.url)}" alt="${esc(a.original_filename)}">
+                <div style="font-size:11.5px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="${esc(a.original_filename)}">${esc(a.original_filename)}</div>
+                <div class="help-text" style="font-size:11px;">${esc(a.width)}×${esc(a.height)} · ${esc(formatBytesShort(a.size_bytes))}</div>
+                <div style="display:flex; gap:4px; flex-wrap:wrap; margin-top:auto;">
+                  ${
+                    a.is_primary
+                      ? `<span class="pill pill-brand" style="font-size:10.5px;">Ảnh chính</span>`
+                      : `<button class="btn btn-secondary btn-sm" style="padding:3px 7px; font-size:11px;" type="button" data-char-set-primary="${esc(a.id)}">Đặt chính</button>`
+                  }
+                  <button class="btn btn-danger btn-sm" style="padding:3px 7px; font-size:11px;" type="button" data-char-remove-img="${esc(a.id)}">Xóa</button>
+                </div>
+              </div>`
+              )
+              .join("")}
+          </div>`
+        : `<div class="notice-banner notice-banner-info">Nhân vật này chưa có ảnh tham chiếu upload (hiện dùng SVG Character Sheet mặc định).</div>`;
+
+      const historyHtml = (c.revision_history || []).length
+        ? `<ul style="margin:6px 0 0 18px; font-size:12px; color:var(--text-muted);">${c.revision_history
+            .slice(-5)
+            .reverse()
+            .map((h) => `<li>v${esc(h.version)}: ${esc(h.note || "Updated")} (${esc(formatTime(h.timestamp))})</li>`)
+            .join("")}</ul>`
+        : `<div class="help-text">Phiên bản gốc v${esc(c.version || 1)}</div>`;
+
+      openModal(
+        `Nhân vật: ${c.name} (v${c.version || 1})`,
+        `<div style="display:flex; flex-direction:column; gap:14px;">
+          <div>
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+              <strong>Ảnh tham chiếu (${assets.length}/${CHAR_MAX_FILES})</strong>
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <input id="modalAddRefInput" type="file" accept=".png,.jpg,.jpeg,.webp" multiple hidden>
+                <input id="modalReplacePrimInput" type="file" accept=".png,.jpg,.jpeg,.webp" hidden>
+                <button id="modalAddRefBtn" class="btn btn-primary btn-sm" type="button" ${assets.length >= CHAR_MAX_FILES ? "disabled" : ""}>+ Thêm ảnh</button>
+                <button id="modalReplacePrimBtn" class="btn btn-secondary btn-sm" type="button">Thay ảnh chính</button>
+              </div>
+            </div>
+            ${galleryHtml}
+          </div>
+
+          <form id="modalEditCharForm" class="form-grid" style="padding-top:10px; border-top:1px solid var(--border);">
+            <div class="field">
+              <label for="mCharName">Tên nhân vật</label>
+              <input id="mCharName" type="text" required value="${esc(c.name)}">
+            </div>
+            <div class="field">
+              <label for="mCharRole">Vai trò</label>
+              <input id="mCharRole" type="text" value="${esc(c.role || "")}">
+            </div>
+            <div class="field field-full">
+              <label for="mCharDesc">Mô tả ngoại hình</label>
+              <textarea id="mCharDesc" rows="2">${esc(c.description || "")}</textarea>
+            </div>
+            <div class="field field-full">
+              <label for="mCharPers">Tính cách</label>
+              <input id="mCharPers" type="text" value="${esc(c.personality || "")}">
+            </div>
+            <div class="field field-full" style="display:flex; justify-content:flex-end; gap:8px;">
+              <button class="btn btn-primary btn-sm" type="submit">Lưu thay đổi Metadata</button>
+            </div>
+          </form>
+
+          <details class="advanced-box">
+            <summary>Lịch sử phiên bản &amp; SVG Sheet dự phòng</summary>
+            ${historyHtml}
+            <img src="${esc(c.sheet_svg_url)}" alt="SVG Sheet" style="width:100%; border-radius:8px; margin-top:8px;">
+          </details>
+        </div>`
+      );
+
+      const modalBody = $("modalBody");
+      const addInput = $("modalAddRefInput");
+      const repInput = $("modalReplacePrimInput");
+      if ($("modalAddRefBtn") && addInput) {
+        $("modalAddRefBtn").addEventListener("click", () => addInput.click());
+        addInput.addEventListener("change", async () => {
+          if (!addInput.files || !addInput.files.length) return;
+          const fd = new FormData();
+          Array.from(addInput.files).forEach((f) => fd.append("files", f, f.name));
+          try {
+            const resp = await fetch(`/api/characters/${encodeURIComponent(charId)}/reference-images`, {
+              method: "POST",
+              body: fd,
+            });
+            const data = await resp.json().catch(() => ({}));
+            if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+            toast("Đã thêm ảnh tham chiếu thành công!", "success");
+            await refreshAll();
+            openCharacterDetailModal(charId);
+          } catch (err) {
+            toast(`Thêm ảnh thất bại: ${err.message}`, "error");
+          }
+        });
+      }
+      if ($("modalReplacePrimBtn") && repInput) {
+        $("modalReplacePrimBtn").addEventListener("click", () => repInput.click());
+        repInput.addEventListener("change", async () => {
+          if (!repInput.files || !repInput.files[0]) return;
+          const fd = new FormData();
+          fd.append("files", repInput.files[0], repInput.files[0].name);
+          fd.append("replace_primary", "true");
+          try {
+            const resp = await fetch(`/api/characters/${encodeURIComponent(charId)}/reference-images`, {
+              method: "POST",
+              body: fd,
+            });
+            const data = await resp.json().catch(() => ({}));
+            if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+            toast("Đã thay ảnh tham chiếu chính!", "success");
+            await refreshAll();
+            openCharacterDetailModal(charId);
+          } catch (err) {
+            toast(`Thay ảnh chính thất bại: ${err.message}`, "error");
+          }
+        });
+      }
+      qsa("[data-char-set-primary]", modalBody).forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          try {
+            await apiFetch(
+              `/api/characters/${encodeURIComponent(charId)}/reference-images/${encodeURIComponent(btn.dataset.charSetPrimary)}/primary`,
+              { method: "PUT" }
+            );
+            toast("Đã cập nhật ảnh tham chiếu chính!", "success");
+            await refreshAll();
+            openCharacterDetailModal(charId);
+          } catch (err) {
+            toast(`Không thể đặt ảnh chính: ${err.message}`, "error");
+          }
+        });
+      });
+      qsa("[data-char-remove-img]", modalBody).forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          try {
+            await apiFetch(
+              `/api/characters/${encodeURIComponent(charId)}/reference-images/${encodeURIComponent(btn.dataset.charRemoveImg)}`,
+              { method: "DELETE" }
+            );
+            toast("Đã xóa ảnh tham chiếu.", "success");
+            await refreshAll();
+            openCharacterDetailModal(charId);
+          } catch (err) {
+            toast(`Xóa ảnh thất bại: ${err.message}`, "error");
+          }
+        });
+      });
+      $("modalEditCharForm").addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        try {
+          await apiFetch(`/api/characters/${encodeURIComponent(charId)}`, {
+            method: "PUT",
+            body: JSON.stringify({
+              name: $("mCharName").value.trim(),
+              role: $("mCharRole").value.trim(),
+              description: $("mCharDesc").value.trim(),
+              personality: $("mCharPers").value.trim(),
+              note: "Updated metadata in Character Detail Modal",
+            }),
+          });
+          toast("Đã cập nhật thông tin nhân vật!", "success");
+          await refreshAll();
+          openCharacterDetailModal(charId);
+        } catch (err) {
+          toast(`Cập nhật thất bại: ${err.message}`, "error");
+        }
+      });
+    } catch (err) {
+      toast(`Không mở được chi tiết nhân vật: ${err.message}`, "error");
+    }
+  }
+
+  function openQuickImportCharacterModal() {
+    let quickFiles = [];
+    let quickPrimary = 0;
+
+    openModal(
+      "Import Character nhanh (giữ nguyên ý tưởng Storytelling)",
+      `<form id="quickCharImportForm" style="display:flex; flex-direction:column; gap:12px;">
+        <div id="quickCharDropzone" class="char-upload-dropzone" tabindex="0" role="button">
+          <input id="quickCharInput" type="file" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" multiple hidden>
+          <div style="font-weight:600;">Kéo thả hoặc bấm để chọn 1–6 ảnh nhân vật (PNG/JPG/WEBP ≤ 5 MB)</div>
+        </div>
+        <div id="quickCharPreviewGrid" class="char-upload-grid" hidden></div>
+        <div class="form-grid">
+          <div class="field">
+            <label for="quickCharName">Tên nhân vật *</label>
+            <input id="quickCharName" type="text" required maxlength="80" placeholder="VD: Cô bé Minh">
+          </div>
+          <div class="field">
+            <label for="quickCharRole">Vai trò</label>
+            <input id="quickCharRole" type="text" maxlength="160" value="Nhân vật chính">
+          </div>
+          <div class="field field-full">
+            <label for="quickCharDesc">Mô tả ngoại hình</label>
+            <textarea id="quickCharDesc" rows="2" maxlength="600" placeholder="Đặc điểm nhận diện chính..."></textarea>
+          </div>
+        </div>
+        <div id="quickCharFeedback" hidden></div>
+        <div style="display:flex; justify-content:flex-end; gap:8px;">
+          <button class="btn btn-secondary" type="button" id="quickCharCancelBtn">Đóng</button>
+          <button class="btn btn-primary" type="submit" id="quickCharSubmitBtn">Lưu vào Character Library</button>
+        </div>
+      </form>`
+    );
+
+    const renderQuickGrid = () => {
+      const grid = $("quickCharPreviewGrid");
+      if (!grid) return;
+      if (!quickFiles.length) {
+        grid.hidden = true;
+        grid.innerHTML = "";
+        return;
+      }
+      grid.hidden = false;
+      grid.innerHTML = quickFiles
+        .map((f, idx) => {
+          const url = URL.createObjectURL(f);
+          return `
+          <div class="char-upload-thumb ${idx === quickPrimary ? "is-primary" : ""}">
+            <img src="${esc(url)}" alt="${esc(f.name)}">
+            <div style="font-size:11.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(f.name)}</div>
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+              <label style="font-size:11px; cursor:pointer;"><input type="radio" name="quickCharPrim" value="${idx}" ${idx === quickPrimary ? "checked" : ""}> Chính</label>
+              <button type="button" class="btn btn-ghost btn-sm" style="padding:2px 6px; font-size:11px;" data-quick-rm="${idx}">Xóa</button>
+            </div>
+          </div>`;
+        })
+        .join("");
+      qsa('input[name="quickCharPrim"]', grid).forEach((r) =>
+        r.addEventListener("change", () => {
+          quickPrimary = Number(r.value) || 0;
+          renderQuickGrid();
+        })
+      );
+      qsa("[data-quick-rm]", grid).forEach((b) =>
+        b.addEventListener("click", () => {
+          quickFiles.splice(Number(b.dataset.quickRm), 1);
+          quickPrimary = Math.min(quickPrimary, Math.max(0, quickFiles.length - 1));
+          renderQuickGrid();
+        })
+      );
+    };
+
+    const dz = $("quickCharDropzone");
+    const inp = $("quickCharInput");
+    const addQuick = (fl) => {
+      const { files, errors } = validateStagedCharFiles(fl, quickFiles);
+      quickFiles = files;
+      renderQuickGrid();
+      const fb = $("quickCharFeedback");
+      if (errors.length) {
+        fb.hidden = false;
+        fb.innerHTML = `<div class="notice-banner notice-banner-warn">${esc(errors.join(" "))}</div>`;
+      } else {
+        fb.hidden = true;
+      }
+    };
+    dz.addEventListener("click", () => inp.click());
+    dz.addEventListener("dragover", (ev) => {
+      ev.preventDefault();
+      dz.classList.add("dragover");
+    });
+    dz.addEventListener("dragleave", () => dz.classList.remove("dragover"));
+    dz.addEventListener("drop", (ev) => {
+      ev.preventDefault();
+      dz.classList.remove("dragover");
+      if (ev.dataTransfer && ev.dataTransfer.files) addQuick(ev.dataTransfer.files);
+    });
+    inp.addEventListener("change", () => {
+      if (inp.files) addQuick(inp.files);
+      inp.value = "";
+    });
+    $("quickCharCancelBtn").addEventListener("click", closeModal);
+    $("quickCharImportForm").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      if (!quickFiles.length) {
+        $("quickCharFeedback").hidden = false;
+        $("quickCharFeedback").innerHTML = `<div class="notice-banner notice-banner-warn">Vui lòng chọn ít nhất 1 ảnh nhân vật.</div>`;
+        return;
+      }
+      const btn = $("quickCharSubmitBtn");
+      btn.disabled = true;
+      btn.textContent = "Đang lưu...";
+      try {
+        const fd = new FormData();
+        quickFiles.forEach((f) => fd.append("files", f, f.name));
+        fd.append("name", ($("quickCharName").value || "").trim());
+        fd.append("role", ($("quickCharRole").value || "Nhân vật chính").trim());
+        fd.append("description", ($("quickCharDesc").value || "").trim());
+        fd.append("primary_index", String(quickPrimary || 0));
+        const res = await fetch("/api/characters/import", { method: "POST", body: fd });
+        const created = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(created.detail || `HTTP ${res.status}`);
+        await refreshAll();
+        toast(`Đã lưu '${created.name}' vào Character Library!`, "success");
+        // Confirm before replacing currently selected character in Storytelling Workspace
+        openModal(
+          "Import Character thành công",
+          `<div style="display:flex; gap:12px; align-items:center; margin-bottom:14px;">
+            <img src="${esc(created.preview_url)}" alt="${esc(created.name)}" style="width:72px; height:72px; object-fit:contain; border-radius:10px; border:1px solid var(--border);">
+            <div>
+              <strong>${esc(created.name)}</strong>
+              <div class="help-text">${esc(created.reference_count)} ảnh tham chiếu đã được lưu vào thư viện.</div>
+            </div>
+          </div>
+          <p class="help-text">Bạn có muốn chuyển <strong>Nhân vật chính</strong> của Storytelling hiện tại sang <strong>${esc(created.name)}</strong> không? (Nội dung chủ đề &amp; ghi chú của bạn vẫn được giữ nguyên.)</p>
+          <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:16px;">
+            <button class="btn btn-secondary" type="button" id="keepCurrentCharBtn">Giữ nhân vật hiện tại</button>
+            <button class="btn btn-primary" type="button" id="selectNewCharBtn">Chọn '${esc(created.name)}' ngay</button>
+          </div>`
+        );
+        $("keepCurrentCharBtn").addEventListener("click", closeModal);
+        $("selectNewCharBtn").addEventListener("click", () => {
+          if ($("storyCharacter")) {
+            $("storyCharacter").value = created.id;
+            updateStoryCharPreview();
+          }
+          closeModal();
+          toast(`Đã chọn '${created.name}' làm nhân vật chính!`, "success");
+        });
+      } catch (err) {
+        $("quickCharFeedback").hidden = false;
+        $("quickCharFeedback").innerHTML = `<div class="notice-banner notice-banner-warn">${esc(err.message)}</div>`;
+        btn.disabled = false;
+        btn.textContent = "Lưu vào Character Library";
+      }
+    });
   }
 
   async function handleDuplicateCharacter(charId) {
@@ -2014,11 +2954,147 @@
     }
   }
 
+  function confirmBulkDeleteProjects() {
+    openModal(
+      "Xóa tất cả dự án",
+      `<p>Bạn có chắc chắn muốn xóa hàng loạt dự án (bao gồm Storyboard &amp; Affiliate và lịch sử duyệt tương ứng) không?</p>
+       <div class="field" style="margin-top:10px;">
+         <label for="bulkProjScope">Phạm vi xóa</label>
+         <select id="bulkProjScope">
+           <option value="all">Tất cả (Storytelling + Affiliate)</option>
+           <option value="storyboards">Chỉ Storyboard Storytelling</option>
+           <option value="affiliate">Chỉ dự án Affiliate</option>
+         </select>
+       </div>
+       <p class="help-text" style="margin-top:8px;">Hành động này không thể hoàn tác. File video MP4 đã xuất vẫn được giữ nguyên.</p>
+       <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:16px;">
+         <button class="btn btn-secondary" type="button" id="cancelBulkProjBtn">Hủy</button>
+         <button class="btn btn-danger" type="button" id="confirmBulkProjBtn">Xác nhận xóa tất cả</button>
+       </div>`
+    );
+    $("cancelBulkProjBtn").addEventListener("click", closeModal);
+    $("confirmBulkProjBtn").addEventListener("click", async () => {
+      const scope = $("bulkProjScope") ? $("bulkProjScope").value : "all";
+      try {
+        const res = await apiFetch(`/api/projects/bulk?scope=${encodeURIComponent(scope)}`, {
+          method: "DELETE",
+        });
+        state.activeStoryboard = null;
+        if ($("storyPlanResult")) $("storyPlanResult").hidden = true;
+        closeModal();
+        toast(`Đã xóa ${res.total_deleted} dự án thành công.`, "success");
+        await refreshAll();
+      } catch (err) {
+        toast(`Xóa tất cả dự án thất bại: ${err.message}`, "error");
+      }
+    });
+  }
+
+  function confirmBulkDeleteRenders() {
+    openModal(
+      "Dọn hàng đợi Render (Xóa tất cả)",
+      `<p>Xóa hàng loạt các bản ghi render (các job đang chạy <code>running</code> sẽ luôn được bảo vệ an toàn).</p>
+       <div class="field" style="margin-top:10px;">
+         <label for="bulkRenderScope">Phạm vi dọn dẹp</label>
+         <select id="bulkRenderScope">
+           <option value="finished">Tất cả job đã kết thúc (Completed + Failed + Cancelled)</option>
+           <option value="failed">Chỉ job lỗi / đã hủy (Failed + Cancelled)</option>
+           <option value="all">Tất cả job không đang chạy (bao gồm Queued)</option>
+         </select>
+       </div>
+       <label style="display:flex; align-items:center; gap:8px; margin-top:10px; font-size:13px; cursor:pointer;">
+         <input id="bulkRenderDelFiles" type="checkbox">
+         <span>Đồng thời xóa các file MP4 &amp; thumbnail trên đĩa của các job bị xóa</span>
+       </label>
+       <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:16px;">
+         <button class="btn btn-secondary" type="button" id="cancelBulkRenBtn">Hủy</button>
+         <button class="btn btn-danger" type="button" id="confirmBulkRenBtn">Xác nhận dọn hàng đợi</button>
+       </div>`
+    );
+    $("cancelBulkRenBtn").addEventListener("click", closeModal);
+    $("confirmBulkRenBtn").addEventListener("click", async () => {
+      const scope = $("bulkRenderScope") ? $("bulkRenderScope").value : "finished";
+      const delFiles = Boolean($("bulkRenderDelFiles") && $("bulkRenderDelFiles").checked);
+      try {
+        const res = await apiFetch(
+          `/api/renders/bulk?scope=${encodeURIComponent(scope)}&delete_files=${delFiles ? "true" : "false"}`,
+          { method: "DELETE" }
+        );
+        closeModal();
+        toast(
+          `Đã dọn ${res.deleted_count} bản ghi render${res.files_deleted ? ` và ${res.files_deleted} file media` : ""}.`,
+          "success"
+        );
+        await refreshAll();
+      } catch (err) {
+        toast(`Dọn hàng đợi thất bại: ${err.message}`, "error");
+      }
+    });
+  }
+
+  function confirmBulkDeleteBackgrounds() {
+    openModal(
+      "Xóa tất cả ảnh bối cảnh",
+      `<p>Bạn có chắc chắn muốn xóa toàn bộ ảnh bối cảnh đã tải lên trong thư viện không?</p>
+       <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:16px;">
+         <button class="btn btn-secondary" type="button" id="cancelBulkBgBtn">Hủy</button>
+         <button class="btn btn-danger" type="button" id="confirmBulkBgBtn">Xác nhận xóa tất cả</button>
+       </div>`
+    );
+    $("cancelBulkBgBtn").addEventListener("click", closeModal);
+    $("confirmBulkBgBtn").addEventListener("click", async () => {
+      try {
+        const res = await apiFetch("/api/backgrounds", { method: "DELETE" });
+        closeModal();
+        toast(`Đã xóa ${res.deleted_count} ảnh bối cảnh.`, "success");
+        await refreshAll();
+      } catch (err) {
+        toast(`Xóa bối cảnh thất bại: ${err.message}`, "error");
+      }
+    });
+  }
+
+  async function handleTopupCredits(amount) {
+    try {
+      await apiFetch("/api/billing/topup", {
+        method: "POST",
+        body: JSON.stringify({ amount, note: `Nạp nhanh +${amount} credit từ KaaS Settings` }),
+      });
+      toast(`Đã nạp +${amount} credit vào ví!`, "success");
+      await refreshAll();
+    } catch (err) {
+      toast(`Nạp credit thất bại: ${err.message}`, "error");
+    }
+  }
+
+  async function handleSaveBillingConfig() {
+    try {
+      await apiFetch("/api/billing/config", {
+        method: "PUT",
+        body: JSON.stringify({
+          mode: $("billingModeSelect") ? $("billingModeSelect").value : "byok_free",
+          rates: {
+            keyframe_motion_per_scene: Number($("rateKeyframeInput") ? $("rateKeyframeInput").value : 2),
+            omni_video_per_scene: Number($("rateOmniInput") ? $("rateOmniInput").value : 5),
+            tts_per_30s: Number($("rateTtsInput") ? $("rateTtsInput").value : 1),
+          },
+        }),
+      });
+      toast("Đã lưu cấu hình Credit & chế độ kinh doanh!", "success");
+      await refreshAll();
+    } catch (err) {
+      toast(`Lưu cấu hình Credit thất bại: ${err.message}`, "error");
+    }
+  }
+
   async function handleTestProvider(providerId) {
     try {
       const res = await apiFetch(`/api/providers/${encodeURIComponent(providerId)}/test`, {
         method: "POST",
       });
+      if (res.capabilities) {
+        state.providerCapChecks[providerId] = res.capabilities;
+      }
       toast(res.message || (res.ok ? "Kết nối thành công!" : "Kết nối thất bại."), res.ok ? "success" : "error");
       await refreshAll();
     } catch (err) {
@@ -2327,8 +3403,15 @@
     if ($("storyAspect") && prof.recommended_aspect_ratio) {
       $("storyAspect").value = prof.recommended_aspect_ratio;
     }
-    if ($("storyStyle") && prof.recommended_video_style) {
-      $("storyStyle").value = prof.recommended_video_style;
+    if ($("storyVisualStyle") && prof.recommended_video_style) {
+      const styleMap = {
+        stickman_explainer: "minimalist_stickman",
+        stickman_storytelling: "minimalist_stickman",
+        "2d_cartoon": "2d_cartoon",
+        custom: "custom",
+      };
+      const mapped = styleMap[prof.recommended_video_style];
+      if (mapped) $("storyVisualStyle").value = mapped;
     }
     navigate("create");
     toast(`Đã áp dụng Style Profile '${prof.name}' vào Create Studio!`, "success");

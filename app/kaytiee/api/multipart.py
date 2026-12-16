@@ -12,6 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from email.parser import BytesFeedParser
 from email.policy import HTTP
+
 from fastapi import HTTPException, Request
 
 from kaytiee.modules.animation.image_validator import (
@@ -106,7 +107,10 @@ async def parse_multipart_request(
             if len(result.files) >= max_files:
                 raise HTTPException(
                     status_code=422,
-                    detail=f"Vượt quá số lượng ảnh tối đa ({max_files} ảnh tham chiếu cho mỗi nhân vật).",
+                    detail=(
+                        f"Vượt quá số lượng ảnh tối đa ({max_files} ảnh tham chiếu "
+                        "cho mỗi nhân vật)."
+                    ),
                 )
             if len(raw_bytes) > max_file_bytes:
                 limit_mb = round(max_file_bytes / (1024 * 1024), 1)

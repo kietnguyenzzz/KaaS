@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import json
 import shutil
+import time
 import urllib.error
 import urllib.request
 from abc import ABC, abstractmethod
@@ -30,7 +31,9 @@ from kaytiee.core.errors import (
 from kaytiee.core.logging import get_logger
 from kaytiee.modules.animation.schemas import CameraMove
 from kaytiee.providers.ai.gemini import (
+    HttpGetTransport,
     HttpTransport,
+    _default_urllib_get_transport,
     _default_urllib_transport,
     _extract_google_error_message,
     _sanitize_with_secret,
@@ -255,6 +258,28 @@ def _extract_video_from_interaction(payload: dict[str, Any]) -> tuple[bytes | No
     raise AIResponseError("Gemini Omni video response did not contain a video output or URI.")
 
 
+def _is_veo_video_model(model_id: str) -> bool:
+    return "veo" in model_id.lower()
+
+
+def _extract_veo_video_from_operation(payload: dict[str, Any]) -> tuple[bytes | None, str | None]:
+    """Extract video bytes or download URI from a completed Veo long-running operation."""
+    resp = payload.get("response") or {}
+    gvr = resp.get("generateVideoResponse") or {}
+    samples = gvr.get("generatedSamples") or resp.get("videos") or []
+    if isinstance(samples, list):
+        for item in samples:
+            if not isinstance(item, dict):
+                continue
+            vid = item.get("video") if isinstance(item.get("video"), dict) else item
+            if isinstance(vid, dict):
+                if vid.get("bytesBase64Encoded"):
+                    return base64.b64decode(str(vid["bytesBase64Encoded"])), None
+                if vid.get("uri"):
+                    return None, str(vid["uri"])
+    raise AIResponseError("Gemini Veo operation completed without a video output or URI.")
+
+
 class GeminiOmniVideoProvider(VideoProvider):
     """Tier-1 real AI animation using `gemini-omni-1.2-flash` over the Interactions REST API.
 
@@ -273,7 +298,9 @@ class GeminiOmniVideoProvider(VideoProvider):
         base_url: str = "https://generativelanguage.googleapis.com/v1",
         timeout_seconds: float = 300.0,
         transport: HttpTransport = _default_urllib_transport,
+        get_transport: HttpGetTransport = _default_urllib_get_transport,
         downloader: BinaryDownloadTransport = _default_binary_download,
+        poll_interval_seconds: float = 5.0,
     ) -> None:
         raw_key = api_key.get_secret_value().strip() if api_key is not None else ""
         if not raw_key:
@@ -286,7 +313,9 @@ class GeminiOmniVideoProvider(VideoProvider):
         self._base_url = _validate_base_url(base_url)
         self._timeout = timeout_seconds
         self._transport = transport
+        self._get_transport = get_transport
         self._downloader = downloader
+        self._poll_interval = max(0.0, poll_interval_seconds)
 
     @property
     def provider_name(self) -> str:
@@ -300,11 +329,106 @@ class GeminiOmniVideoProvider(VideoProvider):
     def model_name(self) -> str:
         return self._model
 
+    def _generate_veo_clip(self, request: VideoClipRequest, target_path: Path) -> VideoClipResult:
+        v1beta_base = (
+            self._base_url[:-3] + "/v1beta" if self._base_url.endswith("/v1") else self._base_url
+        )
+        veo_ar = request.aspect_ratio if request.aspect_ratio in {"9:16", "16:9"} else "9:16"
+        duration_int = max(5, min(8, round(request.duration_seconds)))
+        instance: dict[str, Any] = {"prompt": request.prompt.strip()}
+        if request.first_frame_path is not None and request.first_frame_path.is_file():
+            instance["image"] = {
+                "bytesBase64Encoded": base64.b64encode(
+                    request.first_frame_path.read_bytes()
+                ).decode("ascii"),
+                "mimeType": _guess_image_mime(request.first_frame_path),
+            }
+        payload: dict[str, Any] = {
+            "instances": [instance],
+            "parameters": {
+                "aspectRatio": veo_ar,
+                "durationSeconds": duration_int,
+            },
+        }
+        url = f"{v1beta_base}/models/{self._model}:predictLongRunning"
+        secret = self._api_key.get_secret_value()
+        headers = {"Content-Type": "application/json", "x-goog-api-key": secret}
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        try:
+            res = self._transport(url, headers, body, self._timeout)
+        except urllib.error.URLError as exc:
+            raise AINetworkError(
+                _sanitize_with_secret(f"Gemini Veo network error: {exc}", secret)
+            ) from exc
+        if res.status_code in (401, 403):
+            raise AIAuthError(
+                f"Gemini Veo auth error ({res.status_code}): "
+                f"{_extract_google_error_message(res.body, secret)}"
+            )
+        if res.status_code == 429:
+            raise AIRateLimitError(
+                f"Gemini Veo rate limited (429): {_extract_google_error_message(res.body, secret)}"
+            )
+        if res.status_code >= 400:
+            raise AIResponseError(
+                f"Gemini Veo HTTP {res.status_code}: "
+                f"{_extract_google_error_message(res.body, secret)}"
+            )
+        try:
+            op = json.loads(res.body)
+        except json.JSONDecodeError as exc:
+            raise AIResponseError("Gemini Veo returned invalid JSON.") from exc
+
+        op_name = str(op.get("name") or "").strip()
+        deadline = time.monotonic() + self._timeout
+        while not op.get("done"):
+            if not op_name:
+                raise AIResponseError("Gemini Veo operation did not return an operation name.")
+            if time.monotonic() >= deadline:
+                raise AINetworkError(f"Gemini Veo timed out waiting for operation '{op_name}'.")
+            if self._poll_interval > 0:
+                time.sleep(self._poll_interval)
+            poll_url = f"{v1beta_base}/{op_name.lstrip('/')}"
+            poll_res = self._get_transport(
+                poll_url, {"Accept": "application/json", "x-goog-api-key": secret}, 30.0
+            )
+            if poll_res.status_code >= 400:
+                raise AIResponseError(
+                    f"Gemini Veo poll HTTP {poll_res.status_code}: "
+                    f"{_extract_google_error_message(poll_res.body, secret)}"
+                )
+            op = json.loads(poll_res.body)
+
+        if op.get("error"):
+            raise AIResponseError(
+                f"Gemini Veo operation failed: {_sanitize_with_secret(str(op['error']), secret)}"
+            )
+
+        inline_bytes, download_uri = _extract_veo_video_from_operation(op)
+        if inline_bytes is not None:
+            video_bytes = inline_bytes
+        elif download_uri is not None:
+            video_bytes = self._downloader(download_uri, {"x-goog-api-key": secret}, self._timeout)
+        else:
+            raise AIResponseError("Gemini Veo returned neither video bytes nor URI.")
+
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        target_path.write_bytes(video_bytes)
+        return VideoClipResult(
+            clip_path=target_path,
+            provider=self.provider_name,
+            model=self._model,
+            duration_seconds=float(duration_int),
+            size_bytes=len(video_bytes),
+        )
+
     def generate_clip(
         self,
         request: VideoClipRequest,
         target_path: Path,
     ) -> VideoClipResult:
+        if _is_veo_video_model(self._model):
+            return self._generate_veo_clip(request, target_path)
         has_first = request.first_frame_path is not None and request.first_frame_path.is_file()
         has_last = request.last_frame_path is not None and request.last_frame_path.is_file()
         if has_last and not has_first:

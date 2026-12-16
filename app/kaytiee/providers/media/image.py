@@ -156,12 +156,14 @@ def build_scene_keyframe_prompt(
         ref_lock_clause = (
             f"Treat all {reference_count} attached reference images as ONE single character "
             f"identity pack for '{character.name}' (strictly preserve the exact face, hair, "
-            f"colors, proportions, outfit, and signature accessories across angles).{char_desc_anchor}"
+            f"colors, proportions, outfit, and signature accessories across angles)."
+            f"{char_desc_anchor}"
         )
     else:
         ref_lock_clause = (
             f"Keep character '{character.name}' strictly consistent with the provided reference "
-            f"image (same face, outline weight, colors, hair, proportions, and outfit).{char_desc_anchor}"
+            f"image (same face, outline weight, colors, hair, proportions, and outfit)."
+            f"{char_desc_anchor}"
         )
     sec_part = ""
     if secondary_character is not None:
@@ -258,6 +260,38 @@ class MockImageProvider(ImageProvider):
         )
 
 
+def _extract_image_from_generate_content(payload: dict[str, Any]) -> tuple[bytes, str]:
+    """Extract generated image bytes and MIME from Gemini `generateContent` response."""
+    candidates = payload.get("candidates")
+    if isinstance(candidates, list):
+        for cand in candidates:
+            if not isinstance(cand, dict):
+                continue
+            content = cand.get("content")
+            if not isinstance(content, dict):
+                continue
+            parts = content.get("parts")
+            if not isinstance(parts, list):
+                continue
+            for part in parts:
+                if not isinstance(part, dict):
+                    continue
+                inline = part.get("inlineData") or part.get("inline_data")
+                if isinstance(inline, dict) and inline.get("data"):
+                    raw = base64.b64decode(str(inline["data"]))
+                    mime = str(inline.get("mimeType") or inline.get("mime_type") or "image/png")
+                    return raw, mime
+    raise AIResponseError(
+        "Gemini generateContent image response did not contain an output image payload."
+    )
+
+
+def _uses_interactions_image_api(model_id: str) -> bool:
+    """Interactions API image endpoint is used for Nano Banana / Gemini 4 models."""
+    lower = model_id.lower()
+    return "nano-banana" in lower or lower.startswith("gemini-4")
+
+
 def _extract_image_from_interaction(payload: dict[str, Any]) -> tuple[bytes, str]:
     """Extract generated image bytes and MIME type from Interactions API response."""
     containers: list[list[dict[str, Any]]] = []
@@ -335,35 +369,64 @@ class GeminiImageProvider(ImageProvider):
         request: ImageGenerationRequest,
         target_path: Path,
     ) -> ImageGenerationResult:
-        input_parts: list[dict[str, Any]] = []
-        for ref_path in request.reference_image_paths[:MAX_REFERENCE_IMAGES]:
-            if not ref_path.is_file():
-                continue
-            b64 = base64.b64encode(ref_path.read_bytes()).decode("ascii")
-            input_parts.append(
-                {
-                    "type": "image",
-                    "mime_type": _guess_image_mime(ref_path),
-                    "data": b64,
-                }
-            )
-        input_parts.append({"type": "text", "text": request.prompt})
+        use_interactions = _uses_interactions_image_api(self._model)
+        if use_interactions:
+            input_parts: list[dict[str, Any]] = []
+            for ref_path in request.reference_image_paths[:MAX_REFERENCE_IMAGES]:
+                if not ref_path.is_file():
+                    continue
+                b64 = base64.b64encode(ref_path.read_bytes()).decode("ascii")
+                input_parts.append(
+                    {
+                        "type": "image",
+                        "mime_type": _guess_image_mime(ref_path),
+                        "data": b64,
+                    }
+                )
+            input_parts.append({"type": "text", "text": request.prompt})
 
-        response_format: dict[str, Any] = {
-            "type": "image",
-            "aspect_ratio": request.aspect_ratio,
-        }
-        if request.image_size:
-            response_format["image_size"] = request.image_size
+            response_format: dict[str, Any] = {
+                "type": "image",
+                "aspect_ratio": request.aspect_ratio,
+            }
+            if request.image_size:
+                response_format["image_size"] = request.image_size
 
-        payload: dict[str, Any] = {
-            "model": self._model,
-            "input": input_parts,
-            "response_modalities": ["image"],
-            "response_format": response_format,
-        }
+            payload: dict[str, Any] = {
+                "model": self._model,
+                "input": input_parts,
+                "response_modalities": ["image"],
+                "response_format": response_format,
+            }
+            url = f"{self._base_url}/interactions"
+        else:
+            # Standard Google AI Studio Gemini Image models (e.g. gemini-2.5-flash-image)
+            gc_parts: list[dict[str, Any]] = []
+            for ref_path in request.reference_image_paths[:MAX_REFERENCE_IMAGES]:
+                if not ref_path.is_file():
+                    continue
+                b64 = base64.b64encode(ref_path.read_bytes()).decode("ascii")
+                gc_parts.append(
+                    {
+                        "inlineData": {
+                            "mimeType": _guess_image_mime(ref_path),
+                            "data": b64,
+                        }
+                    }
+                )
+            gc_parts.append({"text": request.prompt})
+            img_cfg: dict[str, Any] = {"aspectRatio": request.aspect_ratio}
+            if request.image_size:
+                img_cfg["imageSize"] = request.image_size
+            payload = {
+                "contents": [{"role": "user", "parts": gc_parts}],
+                "generationConfig": {
+                    "responseModalities": ["IMAGE"],
+                    "imageConfig": img_cfg,
+                },
+            }
+            url = f"{self._base_url}/models/{self._model}:generateContent"
 
-        url = f"{self._base_url}/interactions"
         secret = self._api_key.get_secret_value()
         headers = {
             "Content-Type": "application/json",
@@ -399,7 +462,11 @@ class GeminiImageProvider(ImageProvider):
         except json.JSONDecodeError as exc:
             raise AIResponseError("Gemini image returned invalid JSON.") from exc
 
-        img_bytes, mime = _extract_image_from_interaction(parsed)
+        img_bytes, mime = (
+            _extract_image_from_interaction(parsed)
+            if use_interactions
+            else _extract_image_from_generate_content(parsed)
+        )
         target_path.parent.mkdir(parents=True, exist_ok=True)
         target_path.write_bytes(img_bytes)
         log.info(

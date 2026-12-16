@@ -98,7 +98,7 @@ class StyleProfile(BaseModel):
     updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
     def _scrub_source_titles(self, text: str) -> str:
-        """Strip source video titles/filenames/authors so reference topics never leak into prompts."""
+        """Strip source titles/filenames/authors so reference topics never leak into prompts."""
         cleaned = text or ""
         candidates: list[str] = []
         raw_title = str(self.extracted_facts.get("title") or "").strip()

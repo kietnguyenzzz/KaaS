@@ -10,10 +10,11 @@ from urllib.parse import unquote
 from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, HttpUrl, SecretStr, ValidationError
 
+from kaytiee.api.multipart import parse_multipart_request
 from kaytiee.config.settings import AIProviderName, Settings, VideoEncoderPreference, load_settings
 from kaytiee.core.credentials import (
     BYOKCredentialManager,
@@ -49,6 +50,7 @@ from kaytiee.modules.animation.schemas import (
     CharacterPalette,
     CharacterProportions,
     CharacterSpecies,
+    ContentMode,
     ExpressionName,
     EyeStyle,
     HairStyle,
@@ -56,6 +58,7 @@ from kaytiee.modules.animation.schemas import (
     OutfitStyle,
     RenderMode,
     StoryboardScene,
+    StyleProfileScope,
     VisualStylePreset,
 )
 from kaytiee.modules.content.bridge import (
@@ -156,6 +159,8 @@ class CharacterDesignRequest(BaseModel):
 class StoryboardCreateRequest(BaseModel):
     topic: str = Field(min_length=2, max_length=300)
     video_style: VideoStyle = VideoStyle.STICKMAN_EXPLAINER
+    content_mode: ContentMode | None = None
+    visual_style: VisualStylePreset | None = None
     custom_style_prompt: str | None = Field(default=None, max_length=400)
     aspect_ratio: AspectRatio = AspectRatio.PORTRAIT_9_16
     character_id: str = Field(default="kay_explainer", min_length=2, max_length=64)
@@ -164,6 +169,7 @@ class StoryboardCreateRequest(BaseModel):
     product_id: str | None = Field(default=None, max_length=64)
     target_duration_seconds: float | None = Field(default=30.0, ge=10.0, le=600.0)
     style_profile_id: str | None = Field(default=None, max_length=64)
+    style_profile_scope: StyleProfileScope = StyleProfileScope.VISUAL_ONLY
     language: ContentLanguage = ContentLanguage.VI
     notes: str | None = Field(default=None, max_length=2000)
     provider: AIProviderName | None = None
@@ -201,8 +207,10 @@ class StoryboardRenderRequest(BaseModel):
     bgm: str | None = None
     voice_profile_id: str | None = None
     render_mode: RenderMode = RenderMode.VECTOR
+    environment_background: str | None = Field(default=None, max_length=160)
     hook_banner: str | None = Field(default=None, max_length=120)
     use_live_gemini: bool = False
+    allow_fallback: bool = False
     encoder: VideoEncoderPreference = VideoEncoderPreference.AUTO
     fps: int = Field(default=24, ge=12, le=60)
 
@@ -309,6 +317,36 @@ class SkillUpsertRequest(BaseModel):
     instructions: str = Field(min_length=10, max_length=12000)
 
 
+class AffiliateRenderVideoRequest(BaseModel):
+    character_id: str = Field(default="milo_cartoon", min_length=2, max_length=64)
+    voice_profile_id: str | None = Field(default="vi_energetic_kore", max_length=64)
+    aspect_ratio: AspectRatio = AspectRatio.PORTRAIT_9_16
+    render_mode: RenderMode = RenderMode.KEYFRAME_MOTION
+    environment_background: str | None = Field(default=None, max_length=160)
+    use_live_gemini: bool = True
+    allow_fallback: bool = False
+    approve_now: bool = True
+    fps: int = Field(default=24, ge=12, le=60)
+
+
+class BillingConfigUpdateRequest(BaseModel):
+    mode: str | None = Field(default=None, pattern="^(byok_free|credit_enforced)$")
+    rates: dict[str, int] | None = None
+
+
+class CreditTopupRequest(BaseModel):
+    amount: int = Field(ge=1, le=1_000_000)
+    note: str = Field(default="Nạp credit thủ công (Admin/Local)", max_length=300)
+
+
+class CreditEstimateRequest(BaseModel):
+    render_mode: RenderMode = RenderMode.KEYFRAME_MOTION
+    scenes_count: int = Field(default=5, ge=1, le=200)
+    duration_seconds: float = Field(default=30.0, ge=5.0, le=600.0)
+    use_live_gemini: bool = True
+    voice_profile_id: str | None = None
+
+
 class ReferenceUrlImportRequest(BaseModel):
     url: str = Field(min_length=1, max_length=2048)
     display_name: str | None = Field(default=None, max_length=160)
@@ -388,6 +426,8 @@ def create_app(
         updates: dict[str, object] = {}
         if secret is not None:
             updates["gemini_api_key"] = secret
+            if prefs.get("enabled", True):
+                updates["ai_provider"] = AIProviderName.GEMINI
         else:
             updates["gemini_api_key"] = None
         if models.get("text"):
@@ -400,17 +440,26 @@ def create_app(
             updates["gemini_tts_model"] = models["tts"]
         return config.model_copy(update=updates)
 
+    allowed_host_set = {h.strip().lower() for h in config.allowed_hosts.split(",") if h.strip()}
+
     @app.middleware("http")
     async def local_only(request: Request, call_next):
-        # This dashboard is deliberately local-only. Do not expose it on a LAN interface.
         host = request.headers.get("host", "").split(":", 1)[0].strip("[]").lower()
-        if host not in {"127.0.0.1", "localhost", "testserver"}:
-            raise HTTPException(status_code=403, detail="Local dashboard only")
+        if "*" not in allowed_host_set and host not in allowed_host_set:
+            return JSONResponse(
+                status_code=403,
+                content={"detail": "Host not allowed by KAYTIEE_ALLOWED_HOSTS"},
+            )
         origin = request.headers.get("origin")
-        if origin and not any(
-            origin.startswith(prefix) for prefix in ("http://127.0.0.1:", "http://localhost:")
-        ):
-            raise HTTPException(status_code=403, detail="Cross-origin requests are not allowed")
+        if origin and "*" not in allowed_host_set:
+            origin_host = (
+                origin.split("://", 1)[-1].split("/", 1)[0].split(":", 1)[0].strip("[]").lower()
+            )
+            if origin_host not in allowed_host_set:
+                return JSONResponse(
+                    status_code=403,
+                    content={"detail": "Cross-origin requests are not allowed"},
+                )
         response = await call_next(request)
         if request.url.path.startswith(("/api/", "/static/")) or request.url.path == "/":
             response.headers["Cache-Control"] = "no-store"
@@ -522,17 +571,74 @@ def create_app(
 
     @app.post("/api/ai/test-connection")
     def ai_test_connection():
-        """Explicit user-triggered Gemini API key + model check (lightweight metadata GET)."""
+        """Explicit user-triggered Gemini API key + per-capability model check (zero quota)."""
         eff = effective_config()
         try:
-            result = check_gemini_connection(
+            text_res = check_gemini_connection(
                 api_key=eff.gemini_api_key,
                 model=eff.gemini_model,
                 base_url=eff.gemini_api_base_url,
                 timeout_seconds=min(eff.ai_timeout_seconds, 15.0),
                 get_transport=app.state.gemini_get_transport,
             )
-            payload = asdict(result)
+            payload = asdict(text_res)
+            cap_models = {
+                "text": eff.gemini_model,
+                "image": eff.gemini_image_model,
+                "video": eff.gemini_video_model,
+                "tts": eff.gemini_tts_model,
+            }
+            checked_cache: dict[str, dict[str, object]] = {
+                eff.gemini_model: {
+                    "model": eff.gemini_model,
+                    "ok": bool(text_res.ok),
+                    "status": text_res.status,
+                    "message": text_res.message,
+                    "http_status": text_res.http_status,
+                }
+            }
+            cap_results: dict[str, dict[str, object]] = {"text": checked_cache[eff.gemini_model]}
+            if text_res.status not in {"missing_key", "auth_error", "network_error", "invalid_url"}:
+                for cap_name in ("image", "video", "tts"):
+                    mid = cap_models[cap_name]
+                    if mid not in checked_cache:
+                        c_res = check_gemini_connection(
+                            api_key=eff.gemini_api_key,
+                            model=mid,
+                            base_url=eff.gemini_api_base_url,
+                            timeout_seconds=min(eff.ai_timeout_seconds, 15.0),
+                            get_transport=app.state.gemini_get_transport,
+                        )
+                        checked_cache[mid] = {
+                            "model": mid,
+                            "ok": bool(c_res.ok),
+                            "status": c_res.status,
+                            "message": c_res.message,
+                            "http_status": c_res.http_status,
+                        }
+                    cap_results[cap_name] = checked_cache[mid]
+            else:
+                for cap_name in ("image", "video", "tts"):
+                    cap_results[cap_name] = {
+                        "model": cap_models[cap_name],
+                        "ok": False,
+                        "status": text_res.status,
+                        "message": text_res.message,
+                        "http_status": text_res.http_status,
+                    }
+
+            payload["capabilities"] = cap_results
+            unavailable = [
+                f"{cap.upper()} ({info['model']})"
+                for cap, info in cap_results.items()
+                if not info["ok"]
+            ]
+            if text_res.ok and unavailable:
+                payload["message"] = (
+                    f"{text_res.message} Lưu ý: các model chưa khả dụng trên API key này: "
+                    f"{', '.join(unavailable)}."
+                )
+
             store.upsert_provider_config(
                 "gemini",
                 last_test_ok=bool(payload.get("ok")),
@@ -704,6 +810,37 @@ def create_app(
     def get_project(package_id: str):
         return read_package(package_id).model_dump(mode="json")
 
+    @app.delete("/api/projects/bulk")
+    def bulk_delete_projects(scope: str = "all"):
+        """Bulk delete affiliate projects and/or storyboards plus their review history."""
+        if scope not in {"all", "affiliate", "storyboards"}:
+            raise HTTPException(
+                status_code=422, detail="scope phải là 'all', 'affiliate', hoặc 'storyboards'."
+            )
+        deleted_affiliate = 0
+        deleted_storyboards = 0
+        if scope in {"all", "affiliate"}:
+            for path in list(config.projects_dir.glob("*.json")):
+                pkg_id = path.stem
+                try:
+                    path.unlink()
+                    store.delete_reviews(entity_type="project", entity_id=pkg_id)
+                    deleted_affiliate += 1
+                except OSError:
+                    continue
+        if scope in {"all", "storyboards"}:
+            for sb in storyboard_store.list_all():
+                if storyboard_store.delete(sb.id):
+                    store.delete_reviews(entity_type="storyboard", entity_id=sb.id)
+                    deleted_storyboards += 1
+        return {
+            "deleted": True,
+            "scope": scope,
+            "deleted_affiliate": deleted_affiliate,
+            "deleted_storyboards": deleted_storyboards,
+            "total_deleted": deleted_affiliate + deleted_storyboards,
+        }
+
     @app.delete("/api/projects/{package_id}")
     def delete_project(package_id: str):
         path = package_path(package_id)
@@ -712,6 +849,194 @@ def create_app(
         path.unlink()
         store.delete_reviews(entity_type="project", entity_id=package_id)
         return {"deleted": True, "id": package_id}
+
+    @app.post("/api/projects/{package_id}/render-video", status_code=202)
+    def render_affiliate_package_to_video(package_id: str, body: AffiliateRenderVideoRequest):
+        """Convert an Affiliate ContentPackage into a Product Ad Storyboard and queue MP4 render."""
+        from kaytiee.modules.animation.schemas import (
+            CameraMove,
+            PoseName,
+            Storyboard,
+        )
+
+        package = read_package(package_id)
+        if body.approve_now and package.project.status is not ReviewStatus.APPROVED:
+            package = review_content_package(
+                package,
+                target_status=ReviewStatus.APPROVED,
+                reviewer_name="Studio Operator",
+                note="Approved for Affiliate Video production",
+            )
+            save_content_package(package, package_path(package_id), config.home.resolve())
+            store.record_review(
+                entity_type="project",
+                entity_id=package_id,
+                action="approve",
+                status=package.project.status.value,
+                reviewer="Studio Operator",
+                note="Approved for Affiliate Video production",
+            )
+        if package.project.status is not ReviewStatus.APPROVED:
+            raise HTTPException(
+                status_code=422,
+                detail="Gói Affiliate cần được phê duyệt trước khi tạo video.",
+            )
+
+        character = character_library.get(body.character_id)
+        if character is None:
+            chars = character_library.list_characters()
+            if not chars:
+                raise HTTPException(status_code=404, detail="Character not found")
+            character = chars[0]
+
+        if body.environment_background:
+            bg_candidate = resolve_within(
+                config.backgrounds_dir.resolve(), body.environment_background
+            )
+            if not bg_candidate.is_file():
+                raise HTTPException(status_code=404, detail="Background image not found.")
+
+        script = package.script
+        raw_segments: list[tuple[str, str, PoseName, ExpressionName, CameraMove]] = []
+        hook_text = (script.intro or "").strip()
+        if hook_text:
+            raw_segments.append(
+                ("hook", hook_text, PoseName.WAVE, ExpressionName.HAPPY, CameraMove.ZOOM_IN)
+            )
+        body_points = [p.strip() for p in (script.body_points or []) if p and p.strip()]
+        if not body_points and script.full_text:
+            body_points = [p.strip() for p in script.full_text.split("\n") if p.strip()]
+        for i, ch in enumerate(body_points[:6], start=1):
+            raw_segments.append(
+                (
+                    f"benefit_{i}",
+                    ch,
+                    PoseName.EXPLAIN_OPEN if i % 2 == 1 else PoseName.HOLD_OBJECT,
+                    ExpressionName.HAPPY,
+                    CameraMove.PAN_RIGHT if i % 2 == 1 else CameraMove.ZOOM_OUT,
+                )
+            )
+        cta_text = (script.cta or "").strip()
+        if cta_text:
+            raw_segments.append(
+                ("cta", cta_text, PoseName.POINT_UP, ExpressionName.HAPPY, CameraMove.ZOOM_IN)
+            )
+        if not raw_segments:
+            raw_segments.append(
+                (
+                    "showcase",
+                    f"Giới thiệu {package.research.product_name}",
+                    PoseName.EXPLAIN_OPEN,
+                    ExpressionName.HAPPY,
+                    CameraMove.ZOOM_IN,
+                )
+            )
+
+        target_dur = max(15.0, float(script.estimated_duration_seconds or 30.0))
+        per_scene = max(3.0, min(10.0, round(target_dur / len(raw_segments), 1)))
+        prod_name = package.research.product_name
+        scenes = [
+            StoryboardScene(
+                scene_index=idx,
+                duration_seconds=per_scene,
+                story_beat=beat,
+                scene_goal=f"Product showcase segment ({beat})",
+                narration=text[:600],
+                on_screen_text=text[:120],
+                character_action=f"{character.name} giới thiệu {prod_name}",
+                visual_prompt=(
+                    f"Clean commercial 2D product showcase of '{prod_name}' with {character.name}: "
+                    f"{text[:220]}"
+                ),
+                environment_prompt="Bright modern commercial studio table with soft key lighting",
+                pose=pose,
+                expression=expr,
+                camera=cam,
+            )
+            for idx, (beat, text, pose, expr, cam) in enumerate(raw_segments, start=1)
+        ]
+
+        sb = Storyboard(
+            topic=prod_name[:300],
+            title=f"Affiliate Video: {prod_name}"[:200],
+            hook_summary=(hook_text or prod_name)[:400],
+            video_style=VideoStyle.PRODUCT_AD,
+            content_mode=ContentMode.PRODUCT_AD,
+            visual_style=character.visual_style,
+            target_duration_seconds=target_dur,
+            aspect_ratio=body.aspect_ratio,
+            language=package.language,
+            character_id=character.id,
+            character_name=character.name,
+            voice_profile_id=body.voice_profile_id,
+            affiliate_disclosure=script.affiliate_disclosure,
+            scenes=scenes,
+            provider=package.provider,
+            model=package.model,
+        )
+        sb.apply_human_review(
+            target=ReviewStatus.APPROVED,
+            reviewer_name="Studio Operator",
+            note=f"Generated from approved Affiliate package {package_id}",
+        )
+        storyboard_store.save(sb)
+
+        job_id = uuid4().hex
+        vp_obj = voice_library.get(body.voice_profile_id) if body.voice_profile_id else None
+        credit_est = store.estimate_render_credits(
+            render_mode=body.render_mode.value,
+            scenes_count=len(sb.scenes),
+            duration_seconds=sb.total_duration_seconds,
+            use_live_gemini=body.use_live_gemini,
+            uses_ai_tts=bool(vp_obj and vp_obj.provider == "gemini_tts" and body.use_live_gemini),
+        )
+        charged_credits = int(credit_est["charged_in_current_mode"])
+        if charged_credits > 0:
+            ok_reserve, cur_bal = store.reserve_credits_for_job(
+                job_id=job_id,
+                amount=charged_credits,
+                note=f"Affiliate Video '{prod_name[:80]}' ({body.render_mode.value})",
+            )
+            if not ok_reserve:
+                raise HTTPException(
+                    status_code=402,
+                    detail=(
+                        f"Không đủ credit để render: cần {charged_credits} credit, "
+                        f"hiện có {cur_bal} credit."
+                    ),
+                )
+
+        output = config.exports_dir / f"aff_{package_id[:8]}_{uuid4().hex[:6]}.mp4"
+        store.create_job(
+            job_id,
+            sb.id,
+            output,
+            job_type="storyboard_render",
+            render_mode=body.render_mode.value,
+            title=sb.title,
+            payload={
+                "storyboard_id": sb.id,
+                "voice_profile_id": body.voice_profile_id,
+                "render_mode": body.render_mode.value,
+                "environment_background": body.environment_background,
+                "use_live_gemini": body.use_live_gemini,
+                "allow_fallback": body.allow_fallback,
+                "credits_reserved": charged_credits,
+                "encoder": VideoEncoderPreference.AUTO.value,
+                "fps": body.fps,
+            },
+        )
+        worker.notify()
+        wallet = store.get_credit_wallet(limit=1)
+        return {
+            "id": job_id,
+            "storyboard_id": sb.id,
+            "package_id": package_id,
+            "status": "queued",
+            "render_mode": body.render_mode.value,
+            "credits_charged": charged_credits,
+            "credit_balance": wallet["balance"],
+        }
 
     @app.post("/api/projects/{package_id}/review")
     def review_project(package_id: str, body: ReviewRequest):
@@ -827,6 +1152,10 @@ def create_app(
         updated = store.request_cancel(job_id)
         if updated is None:
             raise HTTPException(status_code=404, detail="Render job not found")
+        if updated.get("status") == "cancelled":
+            store.refund_job_credits(
+                job_id=job_id, reason="Hoàn credit tự động do người dùng hủy job"
+            )
         return updated
 
     @app.post("/api/renders/{job_id}/retry")
@@ -842,6 +1171,38 @@ def create_app(
             )
         worker.notify()
         return retried
+
+    @app.delete("/api/renders/bulk")
+    def bulk_delete_renders(scope: str = "finished", delete_files: bool = False):
+        """Bulk delete non-running render jobs (finished, failed, or all non-running)."""
+        if scope not in {"finished", "failed", "all"}:
+            raise HTTPException(
+                status_code=422, detail="scope phải là 'finished', 'failed', hoặc 'all'."
+            )
+        deleted_count, deleted_jobs = store.bulk_delete_jobs(scope=scope)
+        files_deleted = 0
+        if delete_files:
+            exports_root = config.exports_dir.resolve()
+            for job in deleted_jobs:
+                for cand in (
+                    job.get("output_path"),
+                    (job.get("result") or {}).get("thumbnail_path"),
+                ):
+                    if not cand:
+                        continue
+                    try:
+                        safe_p = resolve_within(exports_root, str(cand))
+                        if safe_p.is_file():
+                            safe_p.unlink()
+                            files_deleted += 1
+                    except (KaytieeError, PermissionError, OSError):
+                        pass
+        return {
+            "deleted": True,
+            "scope": scope,
+            "deleted_count": deleted_count,
+            "files_deleted": files_deleted,
+        }
 
     @app.delete("/api/renders/{job_id}")
     def delete_render_record(job_id: str):
@@ -1022,19 +1383,98 @@ def create_app(
             raise HTTPException(status_code=404, detail="Skill not found")
         return {"deleted": True, "id": skill_id}
 
+    def _serialize_character(char: CharacterSpec) -> dict[str, object]:
+        """Serialize a character for API clients without exposing internal filesystem paths."""
+        data = char.model_dump(mode="json")
+        sheet_url = f"/api/characters/{char.id}/sheet.svg"
+        safe_assets: list[dict[str, object]] = []
+        primary_url: str | None = None
+        for asset in char.reference_assets:
+            asset_url = f"/api/characters/{char.id}/reference-images/{asset.id}"
+            if asset.is_primary and primary_url is None:
+                primary_url = asset_url
+            safe_assets.append(
+                {
+                    "id": asset.id,
+                    "original_filename": asset.original_filename,
+                    "mime_type": asset.mime_type,
+                    "width": asset.width,
+                    "height": asset.height,
+                    "size_bytes": asset.size_bytes,
+                    "is_primary": asset.is_primary,
+                    "created_at": asset.created_at.isoformat(),
+                    "uploaded_at": asset.created_at.isoformat(),
+                    "url": asset_url,
+                }
+            )
+        if primary_url is None and safe_assets:
+            primary_url = str(safe_assets[0]["url"])
+        data["reference_assets"] = safe_assets
+        data["reference_images"] = [str(a["url"]) for a in safe_assets]
+        data["reference_count"] = len(safe_assets)
+        data["has_uploaded_references"] = bool(safe_assets)
+        data["primary_image_url"] = primary_url
+        data["sheet_svg_url"] = sheet_url
+        data["preview_url"] = primary_url or sheet_url
+        return data
+
     @app.get("/api/characters")
     def list_characters():
         items = character_library.list_characters()
         return {
-            "items": [
-                {
-                    **c.model_dump(mode="json"),
-                    "sheet_svg_url": f"/api/characters/{c.id}/sheet.svg",
-                }
-                for c in items
-            ],
+            "items": [_serialize_character(c) for c in items],
             "count": len(items),
         }
+
+    @app.post("/api/characters/import", status_code=201)
+    async def import_character_upload(request: Request):
+        """Upload-first character creation from 1..6 validated PNG/JPG/WEBP reference images."""
+        form = await parse_multipart_request(request)
+        if not form.files:
+            raise HTTPException(
+                status_code=422,
+                detail="Vui lòng chọn ít nhất 1 ảnh tham chiếu nhân vật (PNG, JPG hoặc WEBP).",
+            )
+        name = form.get_str("name")
+        role = form.get_str("role", "Original Uploaded Character")
+        description = form.get_str("description", "")
+        personality = form.get_str("personality", "expressive, consistent")
+        custom_style_description = form.get_optional_str("custom_style_description")
+        raw_species = form.get_str("species_type", CharacterSpecies.HUMAN_CARTOON.value)
+        raw_visual = form.get_str("visual_style", VisualStylePreset.CARTOON_2D.value)
+        raw_primary_idx = form.get_str("primary_index", "0")
+        try:
+            species_type = CharacterSpecies(raw_species)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=422, detail=f"Loại nhân vật không hợp lệ: {raw_species}"
+            ) from exc
+        try:
+            visual_style = VisualStylePreset(raw_visual)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=422, detail=f"Phong cách hình ảnh không hợp lệ: {raw_visual}"
+            ) from exc
+        try:
+            primary_index = int(raw_primary_idx)
+        except ValueError:
+            primary_index = 0
+
+        try:
+            saved, _ = character_library.import_character(
+                name=name,
+                files=[(f.filename, f.data) for f in form.files],
+                role=role,
+                description=description,
+                personality=personality,
+                species_type=species_type,
+                visual_style=visual_style,
+                custom_style_description=custom_style_description,
+                primary_index=primary_index,
+            )
+        except (ValidationError, KaytieeError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return _serialize_character(saved)
 
     @app.get("/api/characters/{character_id}")
     def get_character(character_id: str):
@@ -1044,10 +1484,82 @@ def create_app(
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         if char is None:
             raise HTTPException(status_code=404, detail="Character not found")
+        return _serialize_character(char)
+
+    @app.get("/api/characters/{character_id}/reference-images")
+    def list_character_reference_images(character_id: str):
+        try:
+            char = character_library.get(character_id)
+        except KaytieeError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        if char is None:
+            raise HTTPException(status_code=404, detail="Character not found")
+        serialized = _serialize_character(char)
         return {
-            **char.model_dump(mode="json"),
-            "sheet_svg_url": f"/api/characters/{char.id}/sheet.svg",
+            "character_id": char.id,
+            "primary_reference_id": char.primary_reference_id,
+            "items": serialized["reference_assets"],
+            "count": serialized["reference_count"],
         }
+
+    @app.post("/api/characters/{character_id}/reference-images", status_code=201)
+    async def upload_character_reference_images(character_id: str, request: Request):
+        form = await parse_multipart_request(request)
+        if not form.files:
+            raise HTTPException(
+                status_code=422, detail="Vui lòng chọn ít nhất 1 ảnh tham chiếu hợp lệ."
+            )
+        replace_primary = form.get_str("replace_primary", "").lower() in {"1", "true", "yes"}
+        make_first_primary = form.get_str("make_first_primary", "").lower() in {"1", "true", "yes"}
+        try:
+            if replace_primary:
+                first = form.files[0]
+                updated, _ = character_library.replace_primary_reference(
+                    character_id, first.filename, first.data
+                )
+                if len(form.files) > 1:
+                    updated, _ = character_library.add_reference_images(
+                        character_id, [(f.filename, f.data) for f in form.files[1:]]
+                    )
+            else:
+                updated, _ = character_library.add_reference_images(
+                    character_id,
+                    [(f.filename, f.data) for f in form.files],
+                    make_first_primary=make_first_primary,
+                )
+        except (ValidationError, KaytieeError) as exc:
+            status_code = 404 if "not found" in str(exc).lower() else 422
+            raise HTTPException(status_code=status_code, detail=str(exc)) from exc
+        return _serialize_character(updated)
+
+    @app.get("/api/characters/{character_id}/reference-images/{image_id}")
+    def get_character_reference_image(character_id: str, image_id: str):
+        try:
+            found = character_library.get_reference_asset(character_id, image_id)
+        except KaytieeError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        if found is None:
+            raise HTTPException(status_code=404, detail="Reference image not found")
+        asset, abs_path = found
+        return FileResponse(abs_path, media_type=asset.mime_type)
+
+    @app.put("/api/characters/{character_id}/reference-images/{image_id}/primary")
+    def set_character_primary_reference(character_id: str, image_id: str):
+        try:
+            updated, _ = character_library.set_primary_reference(character_id, image_id)
+        except KaytieeError as exc:
+            status_code = 404 if "not found" in str(exc).lower() else 422
+            raise HTTPException(status_code=status_code, detail=str(exc)) from exc
+        return _serialize_character(updated)
+
+    @app.delete("/api/characters/{character_id}/reference-images/{image_id}")
+    def delete_character_reference_image(character_id: str, image_id: str):
+        try:
+            updated, _ = character_library.remove_reference_image(character_id, image_id)
+        except KaytieeError as exc:
+            status_code = 404 if "not found" in str(exc).lower() else 422
+            raise HTTPException(status_code=status_code, detail=str(exc)) from exc
+        return _serialize_character(updated)
 
     @app.get("/api/characters/{character_id}/sheet.svg")
     def get_character_sheet_svg(character_id: str):
@@ -1100,8 +1612,7 @@ def create_app(
         except (AITokenLimitError, ValidationError, KaytieeError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {
-            **saved.model_dump(mode="json"),
-            "sheet_svg_url": f"/api/characters/{saved.id}/sheet.svg",
+            **_serialize_character(saved),
             "usage": usage.model_dump(mode="json"),
         }
 
@@ -1115,6 +1626,13 @@ def create_app(
                     "title": sb.title,
                     "topic": sb.topic,
                     "video_style": sb.video_style.value,
+                    "content_mode": sb.resolved_content_mode.value,
+                    "visual_style": sb.visual_style.value if sb.visual_style is not None else None,
+                    "style_profile_scope": (
+                        sb.style_profile_scope.value
+                        if sb.style_profile_scope is not None
+                        else StyleProfileScope.VISUAL_ONLY.value
+                    ),
                     "language": sb.language.value,
                     "character_id": sb.character_id,
                     "character_name": sb.character_name,
@@ -1126,6 +1644,7 @@ def create_app(
                     "status": sb.status.value,
                     "provider": sb.provider,
                     "model": sb.model,
+                    "is_mock": sb.is_mock,
                     "created_at": sb.created_at.isoformat(),
                 }
                 for sb in items
@@ -1182,9 +1701,19 @@ def create_app(
                 gemini_transport=app.state.gemini_transport,
                 gemini_get_transport=app.state.gemini_get_transport,
             )
+            style_source_title = None
+            if style_prof is not None:
+                style_source_title = (
+                    str(
+                        style_prof.extracted_facts.get("title") or style_prof.source_filename or ""
+                    ).strip()
+                    or None
+                )
             sb = generate_storyboard(
                 topic=body.topic,
                 video_style=body.video_style,
+                content_mode=body.content_mode,
+                visual_style=body.visual_style,
                 character=character,
                 language=body.language,
                 provider=provider,
@@ -1197,9 +1726,13 @@ def create_app(
                 target_duration_seconds=body.target_duration_seconds,
                 style_profile_id=style_prof.id if style_prof else None,
                 style_profile_name=style_prof.name if style_prof else None,
-                style_profile_instructions=style_prof.compile_prompt_block()
-                if style_prof
-                else None,
+                style_profile_scope=body.style_profile_scope,
+                style_profile_instructions=(
+                    style_prof.compile_prompt_block(scope=body.style_profile_scope.value)
+                    if style_prof
+                    else None
+                ),
+                style_profile_source_title=style_source_title,
                 compiler=skill_compiler,
             )
             storyboard_store.save(sb)
@@ -1278,8 +1811,19 @@ def create_app(
                 resolve_within(config.home.resolve(), body.audio)
             if body.bgm:
                 resolve_within(config.home.resolve(), body.bgm)
+            if body.environment_background:
+                bg_candidate = resolve_within(
+                    config.backgrounds_dir.resolve(), body.environment_background
+                )
+                if not bg_candidate.is_file():
+                    raise HTTPException(
+                        status_code=404,
+                        detail=f"Background image '{body.environment_background}' not found.",
+                    )
             target_w, target_h = sb.aspect_ratio.dimensions()
             OutputConfig(width=target_w, height=target_h, fps=body.fps, encoder=body.encoder)
+        except HTTPException:
+            raise
         except (KaytieeError, ValidationError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -1287,6 +1831,32 @@ def create_app(
             config.exports_dir / f"anim_{sb.video_style.value}_{sb.id[:8]}_{uuid4().hex[:6]}.mp4"
         )
         job_id = uuid4().hex
+        vp_id = body.voice_profile_id or sb.voice_profile_id
+        vp_obj = voice_library.get(vp_id) if vp_id else None
+        credit_est = store.estimate_render_credits(
+            render_mode=body.render_mode.value,
+            scenes_count=len(sb.scenes),
+            duration_seconds=sb.total_duration_seconds,
+            use_live_gemini=body.use_live_gemini,
+            uses_ai_tts=bool(vp_obj and vp_obj.provider == "gemini_tts" and body.use_live_gemini),
+        )
+        charged_credits = int(credit_est["charged_in_current_mode"])
+        if charged_credits > 0:
+            ok_reserve, cur_bal = store.reserve_credits_for_job(
+                job_id=job_id,
+                amount=charged_credits,
+                note=f"Render '{sb.title[:80]}' ({body.render_mode.value})",
+            )
+            if not ok_reserve:
+                raise HTTPException(
+                    status_code=402,
+                    detail=(
+                        f"Không đủ credit để render: cần {charged_credits} credit, "
+                        f"số dư hiện tại {cur_bal} credit. "
+                        "Vui lòng nạp thêm trong Cài đặt → Ví Credit."
+                    ),
+                )
+
         store.create_job(
             job_id,
             sb.id,
@@ -1298,21 +1868,27 @@ def create_app(
                 "storyboard_id": sb.id,
                 "audio": body.audio,
                 "bgm": body.bgm,
-                "voice_profile_id": body.voice_profile_id or sb.voice_profile_id,
+                "voice_profile_id": vp_id,
                 "render_mode": body.render_mode.value,
+                "environment_background": body.environment_background,
                 "hook_banner": body.hook_banner,
                 "use_live_gemini": body.use_live_gemini,
+                "allow_fallback": body.allow_fallback,
+                "credits_reserved": charged_credits,
                 "encoder": body.encoder.value,
                 "fps": body.fps,
             },
         )
         worker.notify()
+        wallet = store.get_credit_wallet(limit=1)
         return {
             "id": job_id,
             "status": "queued",
             "stage": "queued",
             "render_mode": body.render_mode.value,
             "output_path": str(output),
+            "credits_charged": charged_credits,
+            "credit_balance": wallet["balance"],
         }
 
     @app.get("/api/backgrounds")
@@ -1323,7 +1899,105 @@ def create_app(
         files = sorted(
             p.name for p in bg_dir.iterdir() if p.is_file() and p.suffix.lower() in suffixes
         )
-        return {"directory": str(bg_dir), "items": files, "count": len(files)}
+        details = [
+            {
+                "filename": name,
+                "url": f"/api/backgrounds/{name}",
+                "size_bytes": (bg_dir / name).stat().st_size,
+            }
+            for name in files
+        ]
+        return {
+            "directory": str(bg_dir),
+            "items": files,
+            "details": details,
+            "count": len(files),
+        }
+
+    @app.post("/api/backgrounds/upload", status_code=201)
+    async def upload_local_background(request: Request):
+        """Upload 1..6 validated PNG/JPG/WEBP environment/background images for AI composition."""
+        from kaytiee.modules.animation.image_validator import validate_character_image_bytes
+
+        config.ensure_directories()
+        form = await parse_multipart_request(request)
+        if not form.files:
+            raise HTTPException(
+                status_code=422,
+                detail="Vui lòng chọn ít nhất 1 ảnh bối cảnh (PNG, JPG hoặc WEBP).",
+            )
+        saved_items: list[dict[str, object]] = []
+        bg_root = config.backgrounds_dir.resolve()
+        for f in form.files:
+            try:
+                info = validate_character_image_bytes(f.data, filename=f.filename)
+            except KaytieeError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            stem_clean = (
+                "".join(
+                    ch if ch.isalnum() or ch in {"-", "_"} else "_"
+                    for ch in Path(f.filename or "scene_bg").stem[:40]
+                ).strip("_")
+                or "scene_bg"
+            )
+            fname = f"bg_{stem_clean}_{uuid4().hex[:8]}{info.extension}"
+            dest = resolve_within(bg_root, fname)
+            dest.write_bytes(f.data)
+            saved_items.append(
+                {
+                    "filename": fname,
+                    "url": f"/api/backgrounds/{fname}",
+                    "mime_type": info.mime_type,
+                    "width": info.width,
+                    "height": info.height,
+                    "size_bytes": info.size_bytes,
+                }
+            )
+        return {"uploaded": saved_items, "count": len(saved_items)}
+
+    @app.get("/api/backgrounds/{filename}")
+    def get_local_background(filename: str):
+        config.ensure_directories()
+        try:
+            safe_p = resolve_within(config.backgrounds_dir.resolve(), filename)
+        except KaytieeError as exc:
+            raise HTTPException(status_code=404, detail="Background not found") from exc
+        if not safe_p.is_file():
+            raise HTTPException(status_code=404, detail="Background not found")
+        ext = safe_p.suffix.lower()
+        media = (
+            "image/jpeg"
+            if ext in {".jpg", ".jpeg"}
+            else ("image/webp" if ext == ".webp" else "image/png")
+        )
+        return FileResponse(safe_p, media_type=media)
+
+    @app.delete("/api/backgrounds")
+    def bulk_delete_backgrounds():
+        """Delete all uploaded background/environment images safely."""
+        config.ensure_directories()
+        suffixes = {".png", ".jpg", ".jpeg", ".webp"}
+        removed = 0
+        for p in list(config.backgrounds_dir.iterdir()):
+            if p.is_file() and p.suffix.lower() in suffixes:
+                try:
+                    p.unlink()
+                    removed += 1
+                except OSError:
+                    continue
+        return {"deleted": True, "deleted_count": removed}
+
+    @app.delete("/api/backgrounds/{filename}")
+    def delete_local_background(filename: str):
+        config.ensure_directories()
+        try:
+            safe_p = resolve_within(config.backgrounds_dir.resolve(), filename)
+        except KaytieeError as exc:
+            raise HTTPException(status_code=404, detail="Background not found") from exc
+        if not safe_p.is_file():
+            raise HTTPException(status_code=404, detail="Background not found")
+        safe_p.unlink(missing_ok=True)
+        return {"deleted": True, "filename": filename}
 
     # ==================== PRODUCT LIBRARY, CHARACTER EDITOR & VOICE STUDIO ====================
 
@@ -1377,10 +2051,7 @@ def create_app(
             saved, _ = character_library.save(spec)
         except (ValidationError, KaytieeError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        return {
-            **saved.model_dump(mode="json"),
-            "sheet_svg_url": f"/api/characters/{saved.id}/sheet.svg",
-        }
+        return _serialize_character(saved)
 
     @app.put("/api/characters/{character_id}")
     def revise_character(character_id: str, body: CharacterReviseRequest):
@@ -1390,10 +2061,7 @@ def create_app(
             revised, _ = character_library.revise(character_id, updates, note=note)
         except (ValidationError, KaytieeError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        return {
-            **revised.model_dump(mode="json"),
-            "sheet_svg_url": f"/api/characters/{revised.id}/sheet.svg",
-        }
+        return _serialize_character(revised)
 
     @app.post("/api/characters/{character_id}/duplicate", status_code=201)
     def duplicate_character(character_id: str):
@@ -1401,10 +2069,7 @@ def create_app(
             cloned, _ = character_library.duplicate(character_id)
         except KaytieeError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
-        return {
-            **cloned.model_dump(mode="json"),
-            "sheet_svg_url": f"/api/characters/{cloned.id}/sheet.svg",
-        }
+        return _serialize_character(cloned)
 
     @app.delete("/api/characters/{character_id}")
     def delete_character(character_id: str):
@@ -1421,7 +2086,17 @@ def create_app(
         sb = storyboard_store.get(storyboard_id)
         if sb is None:
             raise HTTPException(status_code=404, detail="Storyboard not found")
-        updates = body.model_dump(exclude_none=True)
+        updates: dict[str, object] = {}
+        if body.title is not None:
+            updates["title"] = body.title
+        if body.hook_banner is not None:
+            updates["hook_banner"] = body.hook_banner
+        if body.aspect_ratio is not None:
+            updates["aspect_ratio"] = body.aspect_ratio
+        if body.voice_profile_id is not None:
+            updates["voice_profile_id"] = body.voice_profile_id
+        if body.scenes is not None:
+            updates["scenes"] = body.scenes
         updated = sb.model_copy(update=updates)
         storyboard_store.save(updated)
         return updated.model_dump(mode="json")
@@ -1454,12 +2129,13 @@ def create_app(
             ],
         )
         eff = effective_config()
+        selected_tts_model = eff.gemini_tts_model or profile.model
         preview_wav = config.temp_dir / f"preview_{uuid4().hex[:10]}.wav"
         try:
             if profile.provider == "gemini_tts":
                 provider = GeminiTTSProvider(
                     api_key=eff.gemini_api_key,
-                    model=profile.model or eff.gemini_tts_model,
+                    model=selected_tts_model,
                     base_url=eff.gemini_api_base_url,
                     timeout_seconds=max(eff.ai_timeout_seconds, 45.0),
                     transport=app.state.gemini_transport,
@@ -1470,7 +2146,11 @@ def create_app(
             wav_bytes = synth.wav_path.read_bytes()
             store.record_usage(
                 provider=synth.provider,
-                model=profile.model or eff.gemini_tts_model,
+                model=(
+                    selected_tts_model
+                    if profile.provider == "gemini_tts"
+                    else "windows-sapi-offline"
+                ),
                 capability="tts",
                 audio_seconds=float(synth.duration_seconds),
             )
@@ -1490,6 +2170,11 @@ def create_app(
             media_type="audio/wav",
             headers={
                 "X-Kaytiee-Voice-Provider": synth.provider,
+                "X-Kaytiee-Voice-Model": (
+                    selected_tts_model
+                    if profile.provider == "gemini_tts"
+                    else "windows-sapi-offline"
+                ),
                 "X-Kaytiee-Voice-Expressive": str(synth.expressive).lower(),
                 "X-Kaytiee-Voice-Duration": str(synth.duration_seconds),
             },
@@ -1711,6 +2396,39 @@ def create_app(
             "message": msg,
             "provider": provider_id,
             "consumes_generation_quota": False,
+        }
+
+    # ==================== COMMERCIAL CREDIT WALLET & BILLING ====================
+
+    @app.get("/api/billing/credits")
+    def get_billing_credits(limit: int = 30):
+        return store.get_credit_wallet(limit=max(1, min(100, limit)))
+
+    @app.put("/api/billing/config")
+    def update_billing_config_api(body: BillingConfigUpdateRequest):
+        updated = store.update_billing_config(mode=body.mode, rates=body.rates)
+        wallet = store.get_credit_wallet(limit=15)
+        return {**wallet, **updated}
+
+    @app.post("/api/billing/topup", status_code=201)
+    def topup_billing_credits(body: CreditTopupRequest):
+        return store.topup_credits(body.amount, note=body.note)
+
+    @app.post("/api/billing/estimate")
+    def estimate_billing_credits(body: CreditEstimateRequest):
+        vp_obj = voice_library.get(body.voice_profile_id) if body.voice_profile_id else None
+        est = store.estimate_render_credits(
+            render_mode=body.render_mode.value,
+            scenes_count=body.scenes_count,
+            duration_seconds=body.duration_seconds,
+            use_live_gemini=body.use_live_gemini,
+            uses_ai_tts=bool(vp_obj and vp_obj.provider == "gemini_tts" and body.use_live_gemini),
+        )
+        wallet = store.get_credit_wallet(limit=1)
+        return {
+            **est,
+            "current_balance": wallet["balance"],
+            "sufficient": wallet["balance"] >= est["charged_in_current_mode"],
         }
 
     @app.get("/api/usage")

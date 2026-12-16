@@ -76,6 +76,9 @@ class Settings(BaseSettings):
     database_url: SecretStr | None = None
 
     min_free_disk_gb: float = Field(default=5.0, ge=0)
+    # Comma-separated allowed Host headers (defaults to local-only; set e.g. 'studio.example.com'
+    # or '*' when deploying behind a reverse proxy for multi-user public web hosting).
+    allowed_hosts: str = Field(default="127.0.0.1,localhost,testserver", max_length=500)
 
     @field_validator("log_level", mode="before")
     @classmethod

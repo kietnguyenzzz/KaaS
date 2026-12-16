@@ -48,9 +48,11 @@ class LocalStore:
                 run_migrations(db, dialect="sqlite")
                 self._migrate_render_jobs(db)
                 self._migrate_provider_configs(db)
+                self._ensure_credit_tables(db)
         else:
             with self._session() as conn:
                 run_migrations(conn, dialect="mysql")
+                self._ensure_credit_tables(conn)
 
     @property
     def _ph(self) -> str:
@@ -574,6 +576,64 @@ class LocalStore:
             ).fetchall()
         return [dict(r) for r in rows]
 
+    def _ensure_credit_tables(self, conn: Any) -> None:
+        """Create commercial-ready credit wallet, ledger, and billing config tables."""
+        self._exec(
+            conn,
+            """CREATE TABLE IF NOT EXISTS credit_wallets (
+                account_id VARCHAR(64) PRIMARY KEY,
+                balance INTEGER NOT NULL DEFAULT 0,
+                updated_at VARCHAR(64) NOT NULL
+            )""",
+        )
+        self._exec(
+            conn,
+            """CREATE TABLE IF NOT EXISTS credit_ledger (
+                id VARCHAR(64) PRIMARY KEY,
+                account_id VARCHAR(64) NOT NULL,
+                delta INTEGER NOT NULL,
+                balance_after INTEGER NOT NULL,
+                tx_type VARCHAR(32) NOT NULL,
+                job_id VARCHAR(64),
+                note TEXT,
+                created_at VARCHAR(64) NOT NULL
+            )""",
+        )
+        self._exec(
+            conn,
+            """CREATE TABLE IF NOT EXISTS billing_config (
+                id VARCHAR(32) PRIMARY KEY,
+                mode VARCHAR(32) NOT NULL DEFAULT 'byok_free',
+                rates_json TEXT NOT NULL,
+                updated_at VARCHAR(64) NOT NULL
+            )""",
+        )
+        now = self.now()
+        row = self._exec(
+            conn, "SELECT account_id FROM credit_wallets WHERE account_id=?", ("default",)
+        ).fetchone()
+        if row is None:
+            self._exec(
+                conn,
+                "INSERT INTO credit_wallets (account_id, balance, updated_at) VALUES (?, ?, ?)",
+                ("default", 100, now),
+            )
+        cfg_row = self._exec(
+            conn, "SELECT id FROM billing_config WHERE id=?", ("default",)
+        ).fetchone()
+        if cfg_row is None:
+            default_rates = {
+                "vector_per_scene": 0,
+                "keyframe_motion_per_scene": 2,
+                "omni_video_per_scene": 5,
+                "tts_per_30s": 1,
+            }
+            self._exec(
+                conn,
+                "INSERT INTO billing_config (id, mode, rates_json, updated_at) VALUES (?, ?, ?, ?)",
+                ("default", "byok_free", json.dumps(default_rates), now),
+            )
+
     def delete_reviews(self, *, entity_type: str, entity_id: str) -> int:
         with self.connect() as db:
             cur = db.execute(
@@ -581,3 +641,272 @@ class LocalStore:
                 (entity_type, entity_id),
             )
             return int(cur.rowcount)
+
+    # -------------------- Bulk Queue Management --------------------
+
+    def bulk_delete_jobs(self, *, scope: str = "finished") -> tuple[int, list[dict[str, Any]]]:
+        """Delete multiple non-running render jobs safely; never deletes 'running' jobs.
+
+        scope:
+        - 'finished': completed, failed, cancelled
+        - 'failed': failed, cancelled
+        - 'all': queued, completed, failed, cancelled (everything except 'running')
+        """
+        allowed_statuses = {
+            "finished": ("completed", "failed", "cancelled"),
+            "failed": ("failed", "cancelled"),
+            "all": ("queued", "completed", "failed", "cancelled"),
+        }.get(scope, ("completed", "failed", "cancelled"))
+        placeholders = ",".join("?" for _ in allowed_statuses)
+        with self._session() as conn:
+            rows = self._exec(
+                conn,
+                f"SELECT * FROM render_jobs WHERE status IN ({placeholders})",  # noqa: S608
+                allowed_statuses,
+            ).fetchall()
+            deleted_jobs = []
+            for r in rows:
+                item = dict(r)
+                raw_res = item.pop("result_json", None)
+                item["result"] = json.loads(raw_res) if raw_res else None
+                raw_pl = item.pop("payload_json", None)
+                item["payload"] = json.loads(raw_pl) if raw_pl else None
+                deleted_jobs.append(item)
+            if deleted_jobs:
+                self._exec(
+                    conn,
+                    f"DELETE FROM render_jobs WHERE status IN ({placeholders})",  # noqa: S608
+                    allowed_statuses,
+                )
+        return len(deleted_jobs), deleted_jobs
+
+    # -------------------- Commercial Credit Wallet & Ledger --------------------
+
+    def get_billing_config(self) -> dict[str, Any]:
+        with self._session() as conn:
+            row = self._exec(
+                conn, "SELECT * FROM billing_config WHERE id=?", ("default",)
+            ).fetchone()
+        if row is None:
+            return {
+                "mode": "byok_free",
+                "rates": {
+                    "vector_per_scene": 0,
+                    "keyframe_motion_per_scene": 2,
+                    "omni_video_per_scene": 5,
+                    "tts_per_30s": 1,
+                },
+            }
+        d = dict(row)
+        rates = json.loads(d["rates_json"]) if d.get("rates_json") else {}
+        return {
+            "mode": d.get("mode", "byok_free"),
+            "rates": rates,
+            "updated_at": d.get("updated_at"),
+        }
+
+    def update_billing_config(
+        self, *, mode: str | None = None, rates: dict[str, int] | None = None
+    ) -> dict[str, Any]:
+        current = self.get_billing_config()
+        new_mode = mode if mode in {"byok_free", "credit_enforced"} else current["mode"]
+        merged_rates = {**current["rates"]}
+        if rates:
+            for k in (
+                "vector_per_scene",
+                "keyframe_motion_per_scene",
+                "omni_video_per_scene",
+                "tts_per_30s",
+            ):
+                if k in rates:
+                    merged_rates[k] = max(0, min(1000, int(rates[k])))
+        now = self.now()
+        with self._session() as conn:
+            self._exec(
+                conn,
+                "UPDATE billing_config SET mode=?, rates_json=?, updated_at=? WHERE id=?",
+                (new_mode, json.dumps(merged_rates), now, "default"),
+            )
+        return {"mode": new_mode, "rates": merged_rates, "updated_at": now}
+
+    def estimate_render_credits(
+        self,
+        *,
+        render_mode: str,
+        scenes_count: int,
+        duration_seconds: float,
+        use_live_gemini: bool,
+        uses_ai_tts: bool = False,
+    ) -> dict[str, Any]:
+        cfg = self.get_billing_config()
+        rates = cfg["rates"]
+        n_scenes = max(1, int(scenes_count))
+        if render_mode == "vector" or not use_live_gemini:
+            per_scene = int(rates.get("vector_per_scene", 0))
+            visual_credits = per_scene * n_scenes
+        elif render_mode == "omni_video":
+            per_scene = int(rates.get("omni_video_per_scene", 5))
+            visual_credits = per_scene * n_scenes
+        else:
+            per_scene = int(rates.get("keyframe_motion_per_scene", 2))
+            visual_credits = per_scene * n_scenes
+        tts_units = max(1, int((max(1.0, float(duration_seconds)) + 29.0) // 30.0))
+        tts_credits = int(rates.get("tts_per_30s", 1)) * tts_units if uses_ai_tts else 0
+        total = visual_credits + tts_credits
+        return {
+            "mode": cfg["mode"],
+            "estimated_credits": total,
+            "visual_credits": visual_credits,
+            "tts_credits": tts_credits,
+            "scenes_count": n_scenes,
+            "render_mode": render_mode,
+            "use_live_gemini": use_live_gemini,
+            "charged_in_current_mode": total if cfg["mode"] == "credit_enforced" else 0,
+        }
+
+    def get_credit_wallet(self, account_id: str = "default", *, limit: int = 30) -> dict[str, Any]:
+        cfg = self.get_billing_config()
+        with self._session() as conn:
+            w = self._exec(
+                conn, "SELECT * FROM credit_wallets WHERE account_id=?", (account_id,)
+            ).fetchone()
+            txs = self._exec(
+                conn,
+                "SELECT * FROM credit_ledger WHERE account_id=? ORDER BY created_at DESC LIMIT ?",
+                (account_id, max(1, min(200, limit))),
+            ).fetchall()
+        balance = int(dict(w)["balance"]) if w else 0
+        return {
+            "account_id": account_id,
+            "balance": balance,
+            "mode": cfg["mode"],
+            "rates": cfg["rates"],
+            "transactions": [dict(r) for r in txs],
+        }
+
+    def topup_credits(
+        self,
+        amount: int,
+        *,
+        account_id: str = "default",
+        note: str = "Nạp credit thủ công (Admin/Local)",
+    ) -> dict[str, Any]:
+        if amount <= 0:
+            raise ValueError("Số credit nạp phải lớn hơn 0.")
+        now = self.now()
+        tx_id = uuid4().hex
+        with self._session() as conn:
+            row = self._exec(
+                conn, "SELECT balance FROM credit_wallets WHERE account_id=?", (account_id,)
+            ).fetchone()
+            cur_bal = int(dict(row)["balance"]) if row else 0
+            new_bal = cur_bal + int(amount)
+            if row is None:
+                self._exec(
+                    conn,
+                    "INSERT INTO credit_wallets (account_id, balance, updated_at) VALUES (?, ?, ?)",
+                    (account_id, new_bal, now),
+                )
+            else:
+                self._exec(
+                    conn,
+                    "UPDATE credit_wallets SET balance=?, updated_at=? WHERE account_id=?",
+                    (new_bal, now, account_id),
+                )
+            self._exec(
+                conn,
+                """INSERT INTO credit_ledger
+                   (id, account_id, delta, balance_after, tx_type, job_id, note, created_at)
+                   VALUES (?, ?, ?, ?, ?, NULL, ?, ?)""",
+                (tx_id, account_id, int(amount), new_bal, "topup", note[:300], now),
+            )
+        return self.get_credit_wallet(account_id)
+
+    def reserve_credits_for_job(
+        self,
+        *,
+        job_id: str,
+        amount: int,
+        account_id: str = "default",
+        note: str = "Tạm giữ credit cho render job",
+    ) -> tuple[bool, int]:
+        """Atomically deduct `amount` credits if sufficient; returns `(ok, new_balance)`."""
+        if amount <= 0:
+            wallet = self.get_credit_wallet(account_id, limit=1)
+            return True, int(wallet["balance"])
+        now = self.now()
+        tx_id = uuid4().hex
+        with self._session() as conn:
+            row = self._exec(
+                conn, "SELECT balance FROM credit_wallets WHERE account_id=?", (account_id,)
+            ).fetchone()
+            cur_bal = int(dict(row)["balance"]) if row else 0
+            if cur_bal < amount:
+                return False, cur_bal
+            new_bal = cur_bal - int(amount)
+            self._exec(
+                conn,
+                "UPDATE credit_wallets SET balance=?, updated_at=? WHERE account_id=?",
+                (new_bal, now, account_id),
+            )
+            self._exec(
+                conn,
+                """INSERT INTO credit_ledger
+                   (id, account_id, delta, balance_after, tx_type, job_id, note, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (tx_id, account_id, -int(amount), new_bal, "reserve", job_id, note[:300], now),
+            )
+        return True, new_bal
+
+    def refund_job_credits(
+        self,
+        *,
+        job_id: str,
+        account_id: str = "default",
+        reason: str = "Hoàn credit tự động do job lỗi/hủy",
+    ) -> int:
+        """Idempotently refund any reserved credits for `job_id` (never double-refunds)."""
+        now = self.now()
+        with self._session() as conn:
+            rows = self._exec(
+                conn,
+                "SELECT delta, tx_type FROM credit_ledger WHERE account_id=? AND job_id=?",
+                (account_id, job_id),
+            ).fetchall()
+            if not rows:
+                return 0
+            already_refunded = any(dict(r)["tx_type"] == "refund" for r in rows)
+            if already_refunded:
+                return 0
+            reserved_total = sum(
+                -int(dict(r)["delta"]) for r in rows if dict(r)["tx_type"] == "reserve"
+            )
+            if reserved_total <= 0:
+                return 0
+            w = self._exec(
+                conn, "SELECT balance FROM credit_wallets WHERE account_id=?", (account_id,)
+            ).fetchone()
+            cur_bal = int(dict(w)["balance"]) if w else 0
+            new_bal = cur_bal + reserved_total
+            self._exec(
+                conn,
+                "UPDATE credit_wallets SET balance=?, updated_at=? WHERE account_id=?",
+                (new_bal, now, account_id),
+            )
+            self._exec(
+                conn,
+                """INSERT INTO credit_ledger
+                   (id, account_id, delta, balance_after, tx_type, job_id, note, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    uuid4().hex,
+                    account_id,
+                    reserved_total,
+                    new_bal,
+                    "refund",
+                    job_id,
+                    reason[:300],
+                    now,
+                ),
+            )
+            return reserved_total
