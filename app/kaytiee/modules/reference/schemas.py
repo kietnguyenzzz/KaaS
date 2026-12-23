@@ -91,6 +91,7 @@ class StyleProfile(BaseModel):
     recommended_aspect_ratio: str = "9:16"
     recommended_fps: int = Field(default=24, ge=12, le=60)
     recommended_video_style: str = "2d_cartoon"
+    render_template: dict[str, Any] = Field(default_factory=dict)
     reusable_prompt_instructions: str = Field(default="", max_length=2500)
 
     version: int = Field(default=1, ge=1)

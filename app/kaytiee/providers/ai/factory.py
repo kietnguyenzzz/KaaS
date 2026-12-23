@@ -1,4 +1,4 @@
-"""Factory selecting the configured AIProvider (Mock or Gemini)."""
+"""Factory selecting the configured AIProvider (Mock, Gemini, or OpenAI)."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from kaytiee.providers.ai.gemini import (
     _default_urllib_transport,
 )
 from kaytiee.providers.ai.mock import MockAIProvider
+from kaytiee.providers.ai.openai import OpenAIProvider
 
 
 def create_ai_provider(
@@ -38,5 +39,15 @@ def create_ai_provider(
             max_output_tokens=settings.ai_max_output_tokens,
             transport=gemini_transport,
             get_transport=gemini_get_transport,
+        )
+    if chosen is AIProviderName.OPENAI:
+        return OpenAIProvider(
+            api_key=settings.openai_api_key,
+            model=settings.openai_model,
+            base_url=settings.openai_api_base_url,
+            timeout_seconds=settings.ai_timeout_seconds,
+            max_retries=settings.ai_max_retries,
+            retry_backoff_seconds=settings.ai_retry_backoff_seconds,
+            transport=gemini_transport,
         )
     raise ValueError(f"Unsupported AI provider: {chosen!r}")

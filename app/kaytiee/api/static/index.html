@@ -51,6 +51,11 @@
         <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></svg>
         <span>Tạo video</span>
       </a>
+      <a href="#edit" class="nav-link" data-nav="edit">
+        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" x2="8.12" y1="4" y2="15.88"/><line x1="14.47" x2="20" y1="14.48" y2="20"/><line x1="8.12" x2="12" y1="8.12" y2="12"/></svg>
+        <span>Chỉnh sửa (Edit)</span>
+        <span id="navBadgeEdits" class="nav-badge" hidden>0</span>
+      </a>
       <a href="#projects" class="nav-link" data-nav="projects">
         <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
         <span>Dự án</span>
@@ -1093,6 +1098,185 @@
           <div id="diagnosticsBox" class="list-stack"></div>
         </details>
       </section>
+
+      <!-- ==================== EDIT (ROUGH-CUT VIDEO EDITOR) ==================== -->
+      <section id="view-edit" class="view" hidden>
+        <div class="card edit-topbar-card">
+          <div class="edit-topbar-row">
+            <div class="edit-topbar-left">
+              <div class="field" style="min-width:220px; flex:1;">
+                <label for="editProjectSelect">Dự án chỉnh sửa</label>
+                <select id="editProjectSelect">
+                  <option value="">— Chưa có dự án —</option>
+                </select>
+              </div>
+              <div class="field" style="min-width:200px; flex:1.2;">
+                <label for="editTitleInput">Tên dự án</label>
+                <input id="editTitleInput" type="text" placeholder="Nhập tên dự án chỉnh sửa...">
+              </div>
+              <div id="editStatusPillWrap" class="edit-status-wrap"></div>
+            </div>
+            <div class="edit-topbar-right">
+              <input id="editUploadInput" type="file" accept="video/mp4,video/quicktime,video/webm,video/x-matroska" hidden>
+              <button id="editUploadBtn" class="btn btn-secondary btn-sm" type="button">Tải video lên</button>
+              <select id="editFromRenderSelect" class="edit-inline-select" aria-label="Chọn video đã render">
+                <option value="">Từ video đã render...</option>
+              </select>
+              <button id="editCreateFromRenderBtn" class="btn btn-secondary btn-sm" type="button">Mở chỉnh sửa</button>
+            </div>
+          </div>
+
+          <div class="edit-action-bar">
+            <div class="edit-action-group">
+              <button id="editUndoBtn" class="btn btn-secondary btn-sm" type="button" disabled title="Hoàn tác (Ctrl+Z)">↶ Hoàn tác</button>
+              <button id="editRedoBtn" class="btn btn-secondary btn-sm" type="button" disabled title="Làm lại (Ctrl+Y)">↷ Làm lại</button>
+              <button id="editSaveBtn" class="btn btn-secondary btn-sm" type="button" disabled>Lưu thay đổi</button>
+              <select id="editTemplateSelect" class="edit-inline-select" aria-label="Chọn bản mẫu Template">
+                <option value="">Bản mẫu Template...</option>
+              </select>
+              <button id="editApplyTemplateBtn" class="btn btn-secondary btn-sm" type="button" disabled>Áp mẫu</button>
+              <button id="editSaveTemplateBtn" class="btn btn-secondary btn-sm" type="button" disabled>Lưu Template</button>
+              <select id="editRefStyleSelect" class="edit-inline-select" aria-label="Áp từ Style Profile tham chiếu">
+                <option value="">Áp từ Tham chiếu...</option>
+              </select>
+              <button id="editApplyRefStyleBtn" class="btn btn-secondary btn-sm" type="button" disabled>Áp tham chiếu</button>
+            </div>
+            <div class="edit-action-group">
+              <button id="editBatchRenderBtn" class="btn btn-secondary btn-sm" type="button" title="Render hàng loạt tất cả dự án Edit">Batch Render</button>
+              <button id="editRenderPreviewBtn" class="btn btn-secondary btn-sm" type="button" disabled>Render Preview (540p)</button>
+              <button id="editRenderFinalBtn" class="btn btn-primary btn-sm" type="button" disabled>Export Final (1080p)</button>
+            </div>
+          </div>
+          <div id="editRenderStatusBox" class="edit-render-status" hidden></div>
+        </div>
+
+        <div id="editEmptyState" class="card" style="text-align:center; padding:36px 20px;">
+          <h3 style="margin:0 0 8px;">Chưa có dự án chỉnh sửa nào đang mở</h3>
+          <p style="color:var(--text-secondary); margin:0 0 16px;">Tải lên một file video MP4/MOV/WebM hoặc chọn video đã render sẵn ở thanh trên để bắt đầu cắt ghép, thêm tiêu đề Hook, phụ đề tiếng Việt và xuất bản.</p>
+          <button id="editEmptyUploadBtn" class="btn btn-primary" type="button">Tải video lên để chỉnh sửa</button>
+        </div>
+
+        <div id="editWorkspace" hidden>
+          <div class="edit-studio-grid">
+            <!-- Left/Top: Video Player & Playhead Controls -->
+            <div class="card edit-player-card">
+              <div class="edit-player-header">
+                <div class="edit-player-tabs">
+                  <button id="editPlaySourceBtn" class="btn btn-sm btn-primary" type="button">Clip gốc</button>
+                  <button id="editPlayPreviewBtn" class="btn btn-sm btn-secondary" type="button" disabled>Bản Preview</button>
+                </div>
+                <div id="editTimeReadout" class="edit-time-readout">00:00.0 / 00:00.0</div>
+              </div>
+              <div class="edit-video-wrap">
+                <video id="editVideoPlayer" controls playsinline></video>
+              </div>
+              <div class="edit-playhead-actions">
+                <button id="editSetInBtn" class="btn btn-secondary btn-sm" type="button" title="Đặt điểm bắt đầu của đoạn đang chọn tại vị trí đang phát">Đặt điểm đầu (In)</button>
+                <button id="editSplitPlayheadBtn" class="btn btn-primary btn-sm" type="button" title="Tách đoạn đang chọn thành 2 đoạn tại vị trí đang phát">✂ Tách tại Playhead</button>
+                <button id="editSetOutBtn" class="btn btn-secondary btn-sm" type="button" title="Đặt điểm kết thúc của đoạn đang chọn tại vị trí đang phát">Đặt điểm cuối (Out)</button>
+              </div>
+            </div>
+
+            <!-- Right: Inspector Tabs (Captions & Hook / Audio & Frame) -->
+            <div class="card edit-inspector-card">
+              <div class="edit-inspector-tabs">
+                <button id="editTabCaptionsBtn" class="edit-tab-btn active" type="button" data-edit-tab="captions">Phụ đề &amp; Hook</button>
+                <button id="editTabAudioBtn" class="edit-tab-btn" type="button" data-edit-tab="audio">Âm thanh &amp; Khung hình</button>
+              </div>
+
+              <div id="editPaneCaptions" class="edit-inspector-pane">
+                <div class="field">
+                  <label for="editHookTitleInput">Tiêu đề Hook (Safe-zone phía trên, UTF-8 tiếng Việt)</label>
+                  <input id="editHookTitleInput" type="text" maxlength="200" placeholder="VD: BÍ KÍP CHỐT ĐƠN TRONG 3 GIÂY">
+                </div>
+                <div class="edit-captions-header">
+                  <strong>Phụ đề đồng bộ timeline (SRT)</strong>
+                  <div style="display:flex; gap:6px;">
+                    <button id="editAutoCaptionBtn" class="btn btn-primary btn-sm" type="button" title="Dùng Gemini hoặc OpenAI tạo/dịch phụ đề & Hook">✨ AI Phụ đề</button>
+                    <button id="editAddCaptionBtn" class="btn btn-secondary btn-sm" type="button">+ Thêm phụ đề</button>
+                  </div>
+                </div>
+                <div id="editCaptionsList" class="edit-captions-list"></div>
+              </div>
+
+              <div id="editPaneAudio" class="edit-inspector-pane" hidden>
+                <div class="field">
+                  <label for="editClipVolRange">Âm lượng clip gốc: <strong id="editClipVolVal">1.00x</strong></label>
+                  <input id="editClipVolRange" type="range" min="0" max="2" step="0.05" value="1">
+                </div>
+                <div class="field">
+                  <label for="editBgmPathInput">Nhạc nền BGM (đường dẫn trong workspace, tùy chọn)</label>
+                  <input id="editBgmPathInput" type="text" placeholder="VD: storage/bgm/chill.mp3">
+                </div>
+                <div class="field">
+                  <label for="editBgmVolRange">Âm lượng BGM: <strong id="editBgmVolVal">0.15x</strong></label>
+                  <input id="editBgmVolRange" type="range" min="0" max="2" step="0.05" value="0.15">
+                </div>
+                <div class="field">
+                  <label for="editVoicePathInput">Giọng đọc Voiceover (đường dẫn trong workspace, tùy chọn)</label>
+                  <input id="editVoicePathInput" type="text" placeholder="VD: storage/voices/voice.wav">
+                </div>
+                <div class="field">
+                  <label for="editVoiceVolRange">Âm lượng Voiceover: <strong id="editVoiceVolVal">1.00x</strong></label>
+                  <input id="editVoiceVolRange" type="range" min="0" max="2" step="0.05" value="1">
+                </div>
+                <div class="edit-frame-row">
+                  <div class="field" style="flex:1;">
+                    <label for="editAspectSelect">Tỷ lệ khung hình</label>
+                    <select id="editAspectSelect">
+                      <option value="9:16">9:16 (TikTok / Reels / Shorts)</option>
+                      <option value="16:9">16:9 (YouTube ngang)</option>
+                      <option value="1:1">1:1 (Vuông Facebook/IG)</option>
+                    </select>
+                  </div>
+                  <div class="field" style="flex:1;">
+                    <label for="editFitModeSelect">Chế độ khung</label>
+                    <select id="editFitModeSelect">
+                      <option value="fit">Fit (Giữ trọn khung)</option>
+                      <option value="fill">Fill (Lấp đầy khung, crop giữa)</option>
+                    </select>
+                  </div>
+                </div>
+                <label style="display:flex; align-items:center; gap:8px; font-size:13px; cursor:pointer;">
+                  <input id="editBlurBgCheck" type="checkbox">
+                  <span>Nền mờ (Blur Background) thay cho viền đen khi chế độ Fit</span>
+                </label>
+                <div class="edit-frame-row">
+                  <div class="field" style="flex:1.4;">
+                    <label for="editLogoPathInput">Logo / Watermark (PNG/WebP trong workspace)</label>
+                    <input id="editLogoPathInput" type="text" placeholder="VD: storage/logo.png">
+                  </div>
+                  <div class="field" style="flex:1;">
+                    <label for="editLogoPosSelect">Vị trí Logo</label>
+                    <select id="editLogoPosSelect">
+                      <option value="top-right">Góc trên phải</option>
+                      <option value="top-left">Góc trên trái</option>
+                      <option value="bottom-right">Góc dưới phải</option>
+                      <option value="bottom-left">Góc dưới trái</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="editLogoOpacityRange">Độ rõ Logo: <strong id="editLogoOpacityVal">85%</strong></label>
+                  <input id="editLogoOpacityRange" type="range" min="0.1" max="1" step="0.05" value="0.85">
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Bottom: Horizontal Timeline Strip + Active Segment Inspector -->
+          <div class="card edit-timeline-card">
+            <div class="edit-timeline-header">
+              <div>
+                <h3 class="card-title" style="margin:0;">Timeline cắt ghép</h3>
+                <p id="editTimelineSummary" class="card-desc" style="margin:2px 0 0;">0 đoạn đang giữ · Tổng 00:00.0</p>
+              </div>
+            </div>
+            <div id="editTimelineStrip" class="edit-timeline-strip"></div>
+            <div id="editSegmentControls" class="edit-segment-controls" hidden></div>
+          </div>
+        </div>
+      </section>
     </main>
   </div>
 
@@ -1105,6 +1289,10 @@
     <a href="#create" class="mobile-nav-item" data-nav="create">
       <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></svg>
       <span>Tạo video</span>
+    </a>
+    <a href="#edit" class="mobile-nav-item" data-nav="edit">
+      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" x2="8.12" y1="4" y2="15.88"/><line x1="14.47" x2="20" y1="14.48" y2="20"/><line x1="8.12" x2="12" y1="8.12" y2="12"/></svg>
+      <span>Edit</span>
     </a>
     <a href="#references" class="mobile-nav-item" data-nav="references">
       <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M7 3v18M17 3v18M3 12h18"/></svg>

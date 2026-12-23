@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-CURRENT_SCHEMA_VERSION = "002"
+CURRENT_SCHEMA_VERSION = "004"
 
 _SQLITE_MIGRATIONS: list[tuple[str, str, list[str]]] = [
     (
@@ -89,6 +89,37 @@ _SQLITE_MIGRATIONS: list[tuple[str, str, list[str]]] = [
             "ON review_records(entity_type, entity_id, created_at DESC)",
         ],
     ),
+    (
+        "003",
+        "Create edit_projects table for Essential Video Edit rough-cut timelines",
+        [
+            """CREATE TABLE IF NOT EXISTS edit_projects (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'draft',
+                project_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )""",
+            "CREATE INDEX IF NOT EXISTS idx_edit_projects_updated "
+            "ON edit_projects(updated_at DESC)",
+        ],
+    ),
+    (
+        "004",
+        "Create edit_templates table for reusable DHB-style render templates",
+        [
+            """CREATE TABLE IF NOT EXISTS edit_templates (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                template_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )""",
+            "CREATE INDEX IF NOT EXISTS idx_edit_templates_updated "
+            "ON edit_templates(updated_at DESC)",
+        ],
+    ),
 ]
 
 _MYSQL_MIGRATIONS: list[tuple[str, str, list[str]]] = [
@@ -162,6 +193,35 @@ _MYSQL_MIGRATIONS: list[tuple[str, str, list[str]]] = [
                 note TEXT,
                 created_at VARCHAR(40) NOT NULL,
                 INDEX idx_review_records_entity (entity_type, entity_id, created_at)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci""",
+        ],
+    ),
+    (
+        "003",
+        "Create edit_projects MySQL table for Essential Video Edit rough-cut timelines",
+        [
+            """CREATE TABLE IF NOT EXISTS edit_projects (
+                id VARCHAR(64) PRIMARY KEY,
+                title VARCHAR(255) NOT NULL,
+                status VARCHAR(32) NOT NULL DEFAULT 'draft',
+                project_json LONGTEXT NOT NULL,
+                created_at VARCHAR(40) NOT NULL,
+                updated_at VARCHAR(40) NOT NULL,
+                INDEX idx_edit_projects_updated (updated_at)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci""",
+        ],
+    ),
+    (
+        "004",
+        "Create edit_templates MySQL table for reusable render templates",
+        [
+            """CREATE TABLE IF NOT EXISTS edit_templates (
+                id VARCHAR(64) PRIMARY KEY,
+                name VARCHAR(160) NOT NULL,
+                template_json LONGTEXT NOT NULL,
+                created_at VARCHAR(40) NOT NULL,
+                updated_at VARCHAR(40) NOT NULL,
+                INDEX idx_edit_templates_updated (updated_at)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci""",
         ],
     ),
@@ -246,10 +306,23 @@ def migrate_sqlite_to_mysql(sqlite_path: Path, mysql_conn: Any) -> dict[str, Any
 
     src = sqlite3.connect(sqlite_path)
     src.row_factory = sqlite3.Row
-    tables = ("render_jobs", "provider_configs", "usage_events", "review_records")
+    existing_src_tables = {
+        r[0] for r in src.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+    }
+    tables = (
+        "render_jobs",
+        "provider_configs",
+        "usage_events",
+        "review_records",
+        "edit_projects",
+        "edit_templates",
+    )
     counts: dict[str, dict[str, int]] = {}
     try:
         for table in tables:
+            if table not in existing_src_tables:
+                counts[table] = {"source": 0, "migrated": 0, "destination_total": 0}
+                continue
             rows = src.execute(f"SELECT * FROM {table}").fetchall()  # noqa: S608
             source_count = len(rows)
             migrated = 0

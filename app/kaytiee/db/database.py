@@ -53,7 +53,7 @@ def parse_mysql_url(raw_url: str) -> ParsedMySQLConfig:
     database = parsed.path.lstrip("/").strip()
     if not database:
         raise ConfigurationError(
-            "MySQL database name is missing in KAYTIEE_DATABASE_URL (expected e.g. /kaas_db)."
+            "MySQL database name is missing in DATABASE_URL (expected e.g. /kaas_db)."
         )
     return ParsedMySQLConfig(
         host=host,
@@ -104,7 +104,7 @@ def check_database_connection(settings: Settings) -> DatabaseHealthResult:
             dialect="sqlite",
             target=f"sqlite:///{db_path.as_posix()}",
             database=db_path.name,
-            message="SQLite cục bộ sẵn sàng (chưa cấu hình KAYTIEE_DATABASE_URL MySQL).",
+            message="SQLite cục bộ sẵn sàng (chưa cấu hình DATABASE_URL MySQL).",
         )
 
     try:
@@ -157,7 +157,7 @@ def check_database_connection(settings: Settings) -> DatabaseHealthResult:
                 database=cfg.database,
                 message=(
                     f"Sai tài khoản hoặc mật khẩu MySQL cho user '{cfg.user}' tại "
-                    f"{cfg.host}:{cfg.port}. Kiểm tra lại KAYTIEE_DATABASE_URL trong .env."
+                    f"{cfg.host}:{cfg.port}. Kiểm tra lại DATABASE_URL trong .env."
                 ),
                 error_kind="auth_failed",
             )

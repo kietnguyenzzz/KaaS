@@ -241,8 +241,9 @@ class ReadOnlyUnavailableStore(CredentialStore):
 class BYOKCredentialManager:
     """Resolves credentials from OS credential store first, then environment/Settings."""
 
-    _ENV_VAR_MAP: ClassVar[dict[str, str]] = {
-        "gemini": "KAYTIEE_GEMINI_API_KEY",
+    _ENV_VAR_MAP: ClassVar[dict[str, tuple[str, ...]]] = {
+        "gemini": ("GEMINI_API_KEY", "KAYTIEE_GEMINI_API_KEY"),
+        "openai": ("OPENAI_API_KEY", "KAYTIEE_OPENAI_API_KEY"),
     }
 
     def __init__(
@@ -271,8 +272,7 @@ class BYOKCredentialManager:
         fallback = self._env_fallbacks.get(provider_id)
         if fallback is not None and fallback.get_secret_value().strip():
             return SecretStr(fallback.get_secret_value().strip())
-        env_var = self._ENV_VAR_MAP.get(provider_id)
-        if env_var:
+        for env_var in self._ENV_VAR_MAP.get(provider_id, ()):
             val = os.environ.get(env_var, "").strip()
             if val:
                 return SecretStr(val)

@@ -76,13 +76,26 @@ from kaytiee.modules.reference import (
     ReferenceLibrary,
     import_reference_from_url,
 )
+from kaytiee.modules.reference.analyzer import enrich_style_profile_with_gemini_vision
 from kaytiee.modules.reference.library import MAX_REFERENCE_UPLOAD_BYTES
 from kaytiee.modules.reference.url_importer import (
     DnsResolver,
     StreamOpener,
     _default_dns_resolver,
 )
-from kaytiee.modules.video.schemas import MediaAsset, OutputConfig
+from kaytiee.modules.video.edit_schemas import (
+    EditAudioMix,
+    EditCaption,
+    EditFraming,
+    EditProject,
+    EditRenderMode,
+    EditSegment,
+    EditTemplate,
+)
+from kaytiee.modules.video.editor import generate_ai_captions_for_edit
+from kaytiee.modules.video.paths import validate_audio_path, validate_media_asset_path
+from kaytiee.modules.video.schemas import VIDEO_SUFFIXES, AssetKind, MediaAsset, OutputConfig
+from kaytiee.modules.video.validator import probe_video
 from kaytiee.modules.voice import (
     DeliveryStyle,
     GeminiTTSProvider,
@@ -101,6 +114,7 @@ from kaytiee.providers.ai.gemini import (
     check_gemini_connection,
     list_gemini_models,
 )
+from kaytiee.providers.ai.openai import check_openai_connection, list_openai_models
 from kaytiee.providers.registry import PROVIDER_CATALOG, build_provider_summary
 from kaytiee.services.job_worker import DurableJobWorker
 from kaytiee.skills import SkillLoader, SkillsRegistry, SkillToGeminiCompiler, VideoStyle
@@ -144,6 +158,64 @@ class RenderRequest(BaseModel):
     encoder: VideoEncoderPreference = VideoEncoderPreference.AUTO
     width: int = Field(default=1080, ge=16, le=4320)
     height: int = Field(default=1920, ge=16, le=4320)
+    fps: int = Field(default=30, ge=1, le=120)
+
+
+class EditCreateSegmentInput(BaseModel):
+    source_path: str = Field(min_length=1, max_length=1000)
+    start_ms: int = Field(default=0, ge=0)
+    end_ms: int | None = Field(default=None, gt=0)
+    volume: float = Field(default=1.0, ge=0.0, le=2.0)
+    speed: float = Field(default=1.0, ge=0.5, le=2.0)
+    label: str | None = Field(default=None, max_length=120)
+    transcript_text: str | None = Field(default=None, max_length=2000)
+
+
+class EditCreateRequest(BaseModel):
+    title: str | None = Field(default=None, max_length=200)
+    source_paths: list[str] = Field(default_factory=list, max_length=50)
+    segments: list[EditCreateSegmentInput] = Field(default_factory=list, max_length=50)
+    source_render_job_id: str | None = Field(default=None, max_length=64)
+    hook_title: str = Field(default="", max_length=200)
+    captions: list[EditCaption] = Field(default_factory=list, max_length=500)
+    audio: EditAudioMix = Field(default_factory=EditAudioMix)
+    framing: EditFraming = Field(default_factory=EditFraming)
+
+
+class EditUpdateRequest(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    segments: list[EditSegment] = Field(min_length=1, max_length=50)
+    hook_title: str = Field(default="", max_length=200)
+    captions: list[EditCaption] = Field(default_factory=list, max_length=500)
+    audio: EditAudioMix = Field(default_factory=EditAudioMix)
+    framing: EditFraming = Field(default_factory=EditFraming)
+
+
+class EditRenderRequest(BaseModel):
+    mode: EditRenderMode = EditRenderMode.PREVIEW
+    encoder: VideoEncoderPreference = VideoEncoderPreference.AUTO
+    fps: int = Field(default=30, ge=1, le=120)
+
+
+class EditTemplateCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    description: str = Field(default="", max_length=500)
+    framing: EditFraming = Field(default_factory=EditFraming)
+    audio: EditAudioMix = Field(default_factory=EditAudioMix)
+    hook_title_default: str = Field(default="", max_length=200)
+
+
+class EditAutoCaptionsRequest(BaseModel):
+    topic_hint: str = Field(default="", max_length=600)
+    target_language: str = Field(default="vi", max_length=16)
+    provider: AIProviderName | None = None
+
+
+class EditBatchRenderRequest(BaseModel):
+    edit_ids: list[str] = Field(min_length=1, max_length=30)
+    template_id: str | None = Field(default=None, max_length=64)
+    mode: EditRenderMode = EditRenderMode.FINAL
+    encoder: VideoEncoderPreference = VideoEncoderPreference.AUTO
     fps: int = Field(default=30, ge=1, le=120)
 
 
@@ -423,6 +495,9 @@ def create_app(
         secret = credentials.resolve_secret("gemini")
         prefs = store.get_provider_config("gemini") or {}
         models = prefs.get("selected_models") or {}
+        openai_secret = credentials.resolve_secret("openai")
+        openai_prefs = store.get_provider_config("openai") or {}
+        openai_models = openai_prefs.get("selected_models") or {}
         updates: dict[str, object] = {}
         if secret is not None:
             updates["gemini_api_key"] = secret
@@ -430,6 +505,12 @@ def create_app(
                 updates["ai_provider"] = AIProviderName.GEMINI
         else:
             updates["gemini_api_key"] = None
+        if openai_secret is not None:
+            updates["openai_api_key"] = openai_secret
+            if "ai_provider" not in updates and openai_prefs.get("enabled", True):
+                updates["ai_provider"] = AIProviderName.OPENAI
+        else:
+            updates["openai_api_key"] = None
         if models.get("text"):
             updates["gemini_model"] = models["text"]
         if models.get("image"):
@@ -438,6 +519,10 @@ def create_app(
             updates["gemini_video_model"] = models["video"]
         if models.get("tts"):
             updates["gemini_tts_model"] = models["tts"]
+        if openai_models.get("text"):
+            updates["openai_model"] = openai_models["text"]
+        if openai_models.get("tts"):
+            updates["openai_tts_model"] = openai_models["tts"]
         return config.model_copy(update=updates)
 
     allowed_host_set = {h.strip().lower() for h in config.allowed_hosts.split(",") if h.strip()}
@@ -2210,16 +2295,66 @@ def create_app(
             raise HTTPException(
                 status_code=400, detail=f"Provider '{provider_id}' does not require an API key."
             )
+        raw_key = body.api_key.get_secret_value().strip()
+        if provider_id == "gemini" and raw_key.startswith("sk-"):
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "Key bắt đầu bằng 'sk-' là OpenAI/ChatGPT API key, không phải Gemini key. "
+                    "Hãy dán vào thẻ 'OpenAI / ChatGPT API' bên dưới."
+                ),
+            )
+        if provider_id == "openai" and raw_key.startswith("AIza"):
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "Key bắt đầu bằng 'AIza' là Google Gemini API key, không phải OpenAI key. "
+                    "Hãy dán vào thẻ 'Google Gemini Developer API'."
+                ),
+            )
         try:
-            status = credentials.save_secret(provider_id, body.api_key.get_secret_value())
+            status = credentials.save_secret(provider_id, raw_key)
         except CredentialStorageError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        # Best-effort automatic model discovery immediately after saving a key.
+        discovered_count = 0
+        eff = effective_config()
+        try:
+            if provider_id == "gemini":
+                discovered = list_gemini_models(
+                    api_key=eff.gemini_api_key,
+                    base_url=eff.gemini_api_base_url,
+                    timeout_seconds=min(eff.ai_timeout_seconds, 10.0),
+                    get_transport=app.state.gemini_get_transport,
+                )
+            elif provider_id == "openai":
+                discovered = list_openai_models(
+                    api_key=eff.openai_api_key,
+                    base_url=eff.openai_api_base_url,
+                    timeout_seconds=min(eff.ai_timeout_seconds, 10.0),
+                    get_transport=app.state.gemini_get_transport,
+                )
+            else:
+                discovered = []
+            if discovered:
+                prefs = store.get_provider_config(provider_id) or {}
+                manual_only = [
+                    m for m in (prefs.get("custom_models") or []) if m.get("source") != "discovered"
+                ]
+                store.upsert_provider_config(provider_id, custom_models=[*manual_only, *discovered])
+                discovered_count = len(discovered)
+        except Exception:
+            # Keep credential saved cleanly even when offline or in unit tests.
+            discovered_count = 0
+
         return {
             "provider_id": provider_id,
             "configured": status.configured,
             "source": status.source,
             "masked_hint": status.masked_hint,
             "storage_backend": credentials.backend_name,
+            "discovered_count": discovered_count,
         }
 
     @app.delete("/api/providers/{provider_id}/credential")
@@ -2313,19 +2448,27 @@ def create_app(
     def discover_provider_models(provider_id: str):
         if provider_id not in PROVIDER_CATALOG:
             raise HTTPException(status_code=404, detail="Provider not found")
-        if provider_id != "gemini":
+        if provider_id not in {"gemini", "openai"}:
             raise HTTPException(
                 status_code=400,
                 detail=f"Provider '{provider_id}' does not support remote model discovery.",
             )
         eff = effective_config()
         try:
-            discovered = list_gemini_models(
-                api_key=eff.gemini_api_key,
-                base_url=eff.gemini_api_base_url,
-                timeout_seconds=min(eff.ai_timeout_seconds, 15.0),
-                get_transport=app.state.gemini_get_transport,
-            )
+            if provider_id == "gemini":
+                discovered = list_gemini_models(
+                    api_key=eff.gemini_api_key,
+                    base_url=eff.gemini_api_base_url,
+                    timeout_seconds=min(eff.ai_timeout_seconds, 15.0),
+                    get_transport=app.state.gemini_get_transport,
+                )
+            else:
+                discovered = list_openai_models(
+                    api_key=eff.openai_api_key,
+                    base_url=eff.openai_api_base_url,
+                    timeout_seconds=min(eff.ai_timeout_seconds, 15.0),
+                    get_transport=app.state.gemini_get_transport,
+                )
         except AIAuthError as exc:
             raise HTTPException(status_code=401, detail=str(exc)) from exc
         except AINetworkError as exc:
@@ -2356,6 +2499,31 @@ def create_app(
             raise HTTPException(status_code=404, detail="Provider not found")
         if provider_id == "gemini":
             return ai_test_connection()
+        if provider_id == "openai":
+            eff = effective_config()
+            try:
+                res = check_openai_connection(
+                    api_key=eff.openai_api_key,
+                    model=eff.openai_model,
+                    base_url=eff.openai_api_base_url,
+                    timeout_seconds=min(eff.ai_timeout_seconds, 15.0),
+                    get_transport=app.state.gemini_get_transport,
+                )
+                store.upsert_provider_config(
+                    "openai",
+                    last_test_ok=True,
+                    last_test_status="ok",
+                    last_test_message=res["message"],
+                )
+                return res
+            except (AIAuthError, AINetworkError, AITimeoutError, KaytieeError) as exc:
+                store.upsert_provider_config(
+                    "openai",
+                    last_test_ok=False,
+                    last_test_status="failed",
+                    last_test_message=str(exc),
+                )
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
         if provider_id == "local_ffmpeg":
             from kaytiee.services.environment import CheckStatus, run_healthcheck
 
@@ -2572,6 +2740,22 @@ def create_app(
             )
         except KaytieeError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        eff = effective_config()
+        if eff.gemini_api_key is not None and analyzed.contact_sheet_rel_path:
+            sheet_path = reference_library.resolve_asset_path(analyzed.contact_sheet_rel_path)
+            enriched = enrich_style_profile_with_gemini_vision(
+                profile,
+                sheet_path,
+                api_key=eff.gemini_api_key,
+                model=eff.gemini_model,
+                base_url=eff.gemini_api_base_url,
+                timeout_seconds=min(eff.ai_timeout_seconds, 25.0),
+                transport=app.state.gemini_transport,
+            )
+            if enriched.analysis_mode == "gemini_assisted":
+                profile = reference_library.save_profile(enriched)
+
         return {
             "reference": _serialize_reference(analyzed),
             "style_profile": profile.model_dump(mode="json"),
@@ -2659,5 +2843,428 @@ def create_app(
         if not removed:
             raise HTTPException(status_code=404, detail="Style profile not found")
         return {"deleted": True, "id": profile_id}
+
+    # -------------------- Essential Video Edit (Rough-Cut) --------------------
+
+    def _probe_duration_ms(video_path: Path) -> int:
+        try:
+            info = probe_video(video_path, ffprobe_path=config.ffprobe_path)
+            return max(500, round(info.duration * 1000))
+        except Exception:
+            return 5000
+
+    def _validate_edit_workspace_paths(
+        segments: list[EditSegment],
+        audio: EditAudioMix,
+        framing: EditFraming | None = None,
+    ) -> None:
+        workspace = config.home.resolve()
+        for seg in segments:
+            _, kind = validate_media_asset_path(workspace, seg.source_path)
+            if kind is not AssetKind.VIDEO:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Segment '{seg.id}' must reference a video file.",
+                )
+        if audio.bgm_path:
+            validate_audio_path(workspace, audio.bgm_path)
+        if audio.voice_path:
+            validate_audio_path(workspace, audio.voice_path)
+        if framing is not None and framing.logo_path:
+            _, logo_kind = validate_media_asset_path(workspace, framing.logo_path)
+            if logo_kind is not AssetKind.IMAGE:
+                raise HTTPException(
+                    status_code=422,
+                    detail="Logo watermark must be a supported image file.",
+                )
+
+    @app.get("/api/edits")
+    def list_edits():
+        items = [p.model_dump(mode="json") for p in store.list_edit_projects()]
+        return {"items": items, "count": len(items)}
+
+    @app.post("/api/edits", status_code=201)
+    def create_edit(body: EditCreateRequest):
+        workspace = config.home.resolve()
+        built_segments: list[EditSegment] = []
+        title = (body.title or "").strip()
+
+        raw_inputs = list(body.segments)
+        if not raw_inputs and body.source_paths:
+            raw_inputs = [EditCreateSegmentInput(source_path=p) for p in body.source_paths]
+
+        if not raw_inputs and body.source_render_job_id:
+            render_job = store.get_job(body.source_render_job_id)
+            if render_job is None:
+                raise HTTPException(status_code=404, detail="Source render job not found")
+            if render_job["status"] != "completed":
+                raise HTTPException(
+                    status_code=409,
+                    detail="Source render job is not completed yet",
+                )
+            raw_inputs = [
+                EditCreateSegmentInput(
+                    source_path=render_job["output_path"],
+                    label=render_job.get("title") or "Clip gốc",
+                )
+            ]
+            if not title:
+                title = f"Edit · {render_job.get('title') or render_job['id']}"
+
+        if not raw_inputs:
+            raise HTTPException(
+                status_code=422,
+                detail="Provide segments, source_paths, or source_render_job_id.",
+            )
+
+        try:
+            for idx, item in enumerate(raw_inputs):
+                resolved, kind = validate_media_asset_path(workspace, item.source_path)
+                if kind is not AssetKind.VIDEO:
+                    raise HTTPException(
+                        status_code=422,
+                        detail=f"Source '{item.source_path}' is not a supported video file.",
+                    )
+                end_ms = (
+                    item.end_ms
+                    if item.end_ms is not None
+                    else max(item.start_ms + 500, _probe_duration_ms(resolved))
+                )
+                rel_path = resolved.relative_to(workspace).as_posix()
+                built_segments.append(
+                    EditSegment(
+                        source_path=rel_path,
+                        start_ms=item.start_ms,
+                        end_ms=end_ms,
+                        order=idx,
+                        keep=True,
+                        volume=item.volume,
+                        speed=item.speed,
+                        label=item.label or f"Đoạn {idx + 1}",
+                        transcript_text=item.transcript_text,
+                    )
+                )
+            if body.audio.bgm_path:
+                validate_audio_path(workspace, body.audio.bgm_path)
+            if body.audio.voice_path:
+                validate_audio_path(workspace, body.audio.voice_path)
+            project = EditProject(
+                title=title or f"Edit · {Path(built_segments[0].source_path).stem}",
+                segments=built_segments,
+                hook_title=body.hook_title,
+                captions=body.captions,
+                audio=body.audio,
+                framing=body.framing,
+                source_render_job_id=body.source_render_job_id,
+            )
+        except HTTPException:
+            raise
+        except (ValidationError, KaytieeError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        created = store.create_edit_project(project)
+        return created.model_dump(mode="json")
+
+    @app.post("/api/edits/upload", status_code=201)
+    async def upload_edit_video(request: Request):
+        content_type = request.headers.get("content-type", "")
+        raw_body = await request.body()
+        max_bytes = 250 * 1024 * 1024
+        if len(raw_body) > max_bytes:
+            raise HTTPException(status_code=413, detail="Video upload exceeds 250 MB limit")
+        try:
+            fields, files = parse_multipart_request(content_type, raw_body)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        upload = next((f for f in files if f.field_name == "file"), None) or (
+            files[0] if files else None
+        )
+        if upload is None or not upload.data:
+            raise HTTPException(status_code=422, detail="Missing video file upload")
+
+        orig_name = Path(upload.filename or "clip.mp4").name
+        suffix = Path(orig_name).suffix.lower()
+        if suffix not in VIDEO_SUFFIXES:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Unsupported video format {suffix or '(none)'}",
+            )
+
+        edit_uploads_dir = config.storage_root / "edit_uploads"
+        edit_uploads_dir.mkdir(parents=True, exist_ok=True)
+        saved_name = f"edit_{uuid4().hex[:10]}{suffix}"
+        saved_path = resolve_within(config.home.resolve(), edit_uploads_dir / saved_name)
+        saved_path.write_bytes(upload.data)
+
+        workspace = config.home.resolve()
+        rel_path = saved_path.relative_to(workspace).as_posix()
+        dur_ms = _probe_duration_ms(saved_path)
+        title = (fields.get("title") or "").strip() or f"Edit · {Path(orig_name).stem}"
+        project = EditProject(
+            title=title,
+            segments=[
+                EditSegment(
+                    source_path=rel_path,
+                    start_ms=0,
+                    end_ms=dur_ms,
+                    order=0,
+                    keep=True,
+                    label=Path(orig_name).stem[:60] or "Clip 1",
+                )
+            ],
+        )
+        created = store.create_edit_project(project)
+        return created.model_dump(mode="json")
+
+    @app.get("/api/edits/{edit_id}")
+    def get_edit(edit_id: str):
+        project = store.get_edit_project(edit_id)
+        if project is None:
+            raise HTTPException(status_code=404, detail="Edit project not found")
+        return project.model_dump(mode="json")
+
+    @app.put("/api/edits/{edit_id}")
+    def update_edit(edit_id: str, body: EditUpdateRequest):
+        existing = store.get_edit_project(edit_id)
+        if existing is None:
+            raise HTTPException(status_code=404, detail="Edit project not found")
+        try:
+            _validate_edit_workspace_paths(body.segments, body.audio, body.framing)
+            updated_model = existing.model_copy(
+                update={
+                    "title": body.title or existing.title,
+                    "status": "draft",
+                    "segments": body.segments,
+                    "hook_title": body.hook_title,
+                    "captions": body.captions,
+                    "audio": body.audio,
+                    "framing": body.framing,
+                }
+            )
+            # Re-validate full EditProject invariants (unique segment IDs, etc.)
+            validated = EditProject.model_validate(updated_model.model_dump())
+            saved = store.update_edit_project(validated)
+        except HTTPException:
+            raise
+        except (ValidationError, KaytieeError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return saved.model_dump(mode="json")
+
+    @app.delete("/api/edits/{edit_id}")
+    def delete_edit(edit_id: str):
+        removed = store.delete_edit_project(edit_id)
+        if not removed:
+            raise HTTPException(status_code=404, detail="Edit project not found")
+        return {"deleted": True, "id": edit_id}
+
+    @app.get("/api/edits/{edit_id}/source")
+    def get_edit_source_video(edit_id: str, segment_id: str | None = None):
+        project = store.get_edit_project(edit_id)
+        if project is None:
+            raise HTTPException(status_code=404, detail="Edit project not found")
+        seg = (
+            next((s for s in project.segments if s.id == segment_id), None)
+            if segment_id
+            else (project.ordered_segments()[0] if project.segments else None)
+        )
+        if seg is None:
+            raise HTTPException(status_code=404, detail="Segment not found")
+        try:
+            safe_path, _ = validate_media_asset_path(config.home.resolve(), seg.source_path)
+        except KaytieeError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        return FileResponse(safe_path, media_type="video/mp4")
+
+    @app.post("/api/edits/{edit_id}/render", status_code=202)
+    def render_edit(edit_id: str, body: EditRenderRequest):
+        project = store.get_edit_project(edit_id)
+        if project is None:
+            raise HTTPException(status_code=404, detail="Edit project not found")
+        if not project.active_segments():
+            raise HTTPException(
+                status_code=422,
+                detail="Không thể render khi tất cả segment đều bị xóa (keep=false).",
+            )
+        try:
+            _validate_edit_workspace_paths(project.segments, project.audio, project.framing)
+        except KaytieeError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        job_id = uuid4().hex[:12]
+        suffix = "preview" if body.mode is EditRenderMode.PREVIEW else "final"
+        output = config.exports_dir / f"edit_{edit_id}_{suffix}_{job_id}.mp4"
+        store.create_job(
+            job_id,
+            edit_id,
+            output,
+            job_type="edit_render",
+            render_mode=f"edit_{suffix}",
+            title=f"{project.title} ({'Preview' if suffix == 'preview' else 'Final 1080p'})",
+            payload={
+                "edit_id": edit_id,
+                "mode": body.mode.value,
+                "encoder": body.encoder.value,
+                "fps": body.fps,
+            },
+        )
+        worker.notify()
+        return {
+            "id": job_id,
+            "job_id": job_id,
+            "edit_id": edit_id,
+            "mode": body.mode.value,
+            "status": "queued",
+            "stage": "queued",
+            "output_path": str(output),
+            "poll_url": f"/api/renders/{job_id}",
+        }
+
+    @app.post("/api/edits/{edit_id}/auto-captions")
+    def auto_captions_edit(edit_id: str, body: EditAutoCaptionsRequest):
+        project = store.get_edit_project(edit_id)
+        if project is None:
+            raise HTTPException(status_code=404, detail="Edit project not found")
+        eff = effective_config()
+        chosen = body.provider
+        if chosen is None:
+            if eff.gemini_api_key is not None:
+                chosen = AIProviderName.GEMINI
+            elif eff.openai_api_key is not None:
+                chosen = AIProviderName.OPENAI
+            else:
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        "Chưa cấu hình API Key AI (Gemini hoặc OpenAI). "
+                        "Hãy nhập API Key trong tab Cài đặt BYOK để tạo/dịch phụ đề tự động."
+                    ),
+                )
+        try:
+            provider = create_ai_provider(
+                eff,
+                override_provider=chosen,
+                gemini_transport=app.state.gemini_transport,
+                gemini_get_transport=app.state.gemini_get_transport,
+            )
+            hook, captions = generate_ai_captions_for_edit(
+                project,
+                provider,
+                topic_hint=body.topic_hint,
+                target_language=body.target_language,
+            )
+            updated = store.update_edit_project(
+                project.model_copy(
+                    update={
+                        "hook_title": hook or project.hook_title,
+                        "captions": captions or project.captions,
+                    }
+                )
+            )
+        except (AIAuthError, AIRateLimitError, AINetworkError, AITimeoutError, KaytieeError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return updated.model_dump(mode="json")
+
+    @app.post("/api/edits/batch-render", status_code=202)
+    def batch_render_edits(body: EditBatchRenderRequest):
+        template: EditTemplate | None = None
+        if body.template_id:
+            template = store.get_edit_template(body.template_id)
+            if template is None:
+                raise HTTPException(status_code=404, detail="Render template not found")
+
+        queued_jobs: list[dict[str, object]] = []
+        suffix = "preview" if body.mode is EditRenderMode.PREVIEW else "final"
+        for edit_id in body.edit_ids:
+            project = store.get_edit_project(edit_id)
+            if project is None:
+                raise HTTPException(status_code=404, detail=f"Edit project '{edit_id}' not found")
+            if template is not None:
+                project = store.update_edit_project(
+                    project.model_copy(
+                        update={
+                            "framing": template.framing,
+                            "audio": template.audio,
+                            "hook_title": project.hook_title or template.hook_title_default,
+                        }
+                    )
+                )
+            if not project.active_segments():
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Edit project '{edit_id}' has zero kept segments.",
+                )
+            try:
+                _validate_edit_workspace_paths(project.segments, project.audio, project.framing)
+            except KaytieeError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+            job_id = uuid4().hex[:12]
+            output = config.exports_dir / f"edit_{edit_id}_{suffix}_{job_id}.mp4"
+            store.create_job(
+                job_id,
+                edit_id,
+                output,
+                job_type="edit_render",
+                render_mode=f"edit_{suffix}",
+                title=f"[Batch] {project.title}",
+                payload={
+                    "edit_id": edit_id,
+                    "mode": body.mode.value,
+                    "encoder": body.encoder.value,
+                    "fps": body.fps,
+                },
+            )
+            queued_jobs.append(
+                {
+                    "id": job_id,
+                    "job_id": job_id,
+                    "edit_id": edit_id,
+                    "status": "queued",
+                    "poll_url": f"/api/renders/{job_id}",
+                }
+            )
+        worker.notify()
+        return {"jobs": queued_jobs, "count": len(queued_jobs), "mode": body.mode.value}
+
+    # -------------------- Reusable Render Templates --------------------
+
+    @app.get("/api/edit-templates")
+    def list_edit_templates():
+        items = [t.model_dump(mode="json") for t in store.list_edit_templates()]
+        return {"items": items, "count": len(items)}
+
+    @app.post("/api/edit-templates", status_code=201)
+    def create_edit_template(body: EditTemplateCreateRequest):
+        workspace = config.home.resolve()
+        try:
+            if body.audio.bgm_path:
+                validate_audio_path(workspace, body.audio.bgm_path)
+            if body.audio.voice_path:
+                validate_audio_path(workspace, body.audio.voice_path)
+            if body.framing.logo_path:
+                _, kind = validate_media_asset_path(workspace, body.framing.logo_path)
+                if kind is not AssetKind.IMAGE:
+                    raise HTTPException(status_code=422, detail="Logo must be an image file")
+            tpl = EditTemplate(
+                name=body.name,
+                description=body.description,
+                framing=body.framing,
+                audio=body.audio,
+                hook_title_default=body.hook_title_default,
+            )
+        except HTTPException:
+            raise
+        except (ValidationError, KaytieeError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        saved = store.create_edit_template(tpl)
+        return saved.model_dump(mode="json")
+
+    @app.delete("/api/edit-templates/{template_id}")
+    def delete_edit_template(template_id: str):
+        removed = store.delete_edit_template(template_id)
+        if not removed:
+            raise HTTPException(status_code=404, detail="Render template not found")
+        return {"deleted": True, "id": template_id}
 
     return app

@@ -17,6 +17,7 @@ from uuid import uuid4
 
 from kaytiee.db.database import open_mysql_connection, parse_mysql_url
 from kaytiee.db.migrations import run_migrations
+from kaytiee.modules.video.edit_schemas import EditProject, EditTemplate
 
 _JOB_EXTRA_COLUMNS: dict[str, str] = {
     "job_type": "TEXT NOT NULL DEFAULT 'package_render'",
@@ -910,3 +911,122 @@ class LocalStore:
                 ),
             )
             return reserved_total
+
+    # -------------------- Essential Video Edit Projects --------------------
+
+    def create_edit_project(self, project: EditProject) -> EditProject:
+        now = self.now()
+        stored = project.model_copy(
+            update={
+                "created_at": project.created_at or now,
+                "updated_at": now,
+            }
+        )
+        payload = stored.model_dump_json()
+        with self._session() as conn:
+            self._exec(
+                conn,
+                """INSERT INTO edit_projects
+                   (id, title, status, project_json, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (
+                    stored.id,
+                    stored.title,
+                    stored.status,
+                    payload,
+                    stored.created_at,
+                    stored.updated_at,
+                ),
+            )
+        return stored
+
+    def get_edit_project(self, edit_id: str) -> EditProject | None:
+        with self._session() as conn:
+            row = self._exec(
+                conn,
+                "SELECT project_json FROM edit_projects WHERE id=?",
+                (edit_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        raw = dict(row)["project_json"]
+        return EditProject.model_validate_json(raw)
+
+    def list_edit_projects(self, limit: int = 100) -> list[EditProject]:
+        with self._session() as conn:
+            rows = self._exec(
+                conn,
+                "SELECT project_json FROM edit_projects ORDER BY updated_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [EditProject.model_validate_json(dict(r)["project_json"]) for r in rows]
+
+    def update_edit_project(self, project: EditProject) -> EditProject:
+        now = self.now()
+        updated = project.model_copy(update={"updated_at": now})
+        payload = updated.model_dump_json()
+        with self._session() as conn:
+            cur = self._exec(
+                conn,
+                """UPDATE edit_projects
+                   SET title=?, status=?, project_json=?, updated_at=?
+                   WHERE id=?""",
+                (
+                    updated.title,
+                    updated.status,
+                    payload,
+                    updated.updated_at,
+                    updated.id,
+                ),
+            )
+            if cur.rowcount == 0:
+                raise KeyError(f"Edit project '{updated.id}' not found")
+        return updated
+
+    def delete_edit_project(self, edit_id: str) -> bool:
+        with self._session() as conn:
+            cur = self._exec(conn, "DELETE FROM edit_projects WHERE id=?", (edit_id,))
+            return bool(cur.rowcount > 0)
+
+    # -------------------- Reusable Render Templates --------------------
+
+    def create_edit_template(self, template: EditTemplate) -> EditTemplate:
+        now = self.now()
+        stored = template.model_copy(
+            update={"created_at": template.created_at or now, "updated_at": now}
+        )
+        payload = stored.model_dump_json()
+        with self._session() as conn:
+            self._exec(
+                conn,
+                """INSERT INTO edit_templates
+                   (id, name, template_json, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (stored.id, stored.name, payload, stored.created_at, stored.updated_at),
+            )
+        return stored
+
+    def get_edit_template(self, template_id: str) -> EditTemplate | None:
+        with self._session() as conn:
+            row = self._exec(
+                conn,
+                "SELECT template_json FROM edit_templates WHERE id=?",
+                (template_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return EditTemplate.model_validate_json(dict(row)["template_json"])
+
+    def list_edit_templates(self, limit: int = 100) -> list[EditTemplate]:
+        with self._session() as conn:
+            rows = self._exec(
+                conn,
+                "SELECT template_json FROM edit_templates ORDER BY updated_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [EditTemplate.model_validate_json(dict(r)["template_json"]) for r in rows]
+
+    def delete_edit_template(self, template_id: str) -> bool:
+        with self._session() as conn:
+            cur = self._exec(conn, "DELETE FROM edit_templates WHERE id=?", (template_id,))
+            return bool(cur.rowcount > 0)

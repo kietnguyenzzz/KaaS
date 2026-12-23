@@ -22,6 +22,8 @@ from kaytiee.modules.animation import CharacterLibrary, StoryboardStore, render_
 from kaytiee.modules.animation.schemas import RenderMode
 from kaytiee.modules.content.bridge import build_render_job_from_package, load_content_package
 from kaytiee.modules.video.assembler import assemble_studio_video
+from kaytiee.modules.video.edit_schemas import EditRenderMode
+from kaytiee.modules.video.editor import render_edit_project
 from kaytiee.modules.video.pipeline import render_video
 from kaytiee.modules.video.schemas import MediaAsset, OutputConfig
 from kaytiee.modules.voice import VoiceProfileLibrary
@@ -130,6 +132,8 @@ class DurableJobWorker:
         try:
             if job_type == "storyboard_render":
                 self._execute_storyboard_render(job_id, payload, output_path, eff_config)
+            elif job_type == "edit_render":
+                self._execute_edit_render(job_id, payload, output_path, eff_config)
             else:
                 self._execute_package_render(
                     job_id, job["project_id"], payload, output_path, eff_config
@@ -437,4 +441,73 @@ class DurableJobWorker:
             stage="completed",
             progress=100,
             result=res_payload,
+        )
+
+    def _execute_edit_render(
+        self,
+        job_id: str,
+        payload: dict[str, Any],
+        output_path: Path,
+        eff_config: Settings,
+    ) -> None:
+        self._store.update_stage(job_id, stage="loading_edit_project", progress=15)
+        edit_id = str(payload["edit_id"])
+        project = self._store.get_edit_project(edit_id)
+        if project is None:
+            raise ValueError(f"EditProject '{edit_id}' not found.")
+
+        mode = EditRenderMode(str(payload.get("mode", EditRenderMode.PREVIEW.value)))
+        encoder_pref = VideoEncoderPreference(
+            str(payload.get("encoder", VideoEncoderPreference.AUTO.value))
+        )
+        fps = int(payload.get("fps", 30))
+
+        if self._store.is_cancel_requested(job_id):
+            self._store.update_job(
+                job_id,
+                status="cancelled",
+                stage="cancelled",
+                progress=0,
+                error="Cancelled by user",
+            )
+            return
+
+        self._store.update_stage(job_id, stage="rendering_edit_ffmpeg", progress=55)
+        result = render_edit_project(
+            project,
+            eff_config,
+            mode=mode,
+            output_path=output_path,
+            encoder_preference=encoder_pref,
+            fps=fps,
+        )
+
+        self._store.update_stage(job_id, stage="qa_validation", progress=90)
+        updates: dict[str, Any] = {}
+        if mode is EditRenderMode.FINAL:
+            updates["status"] = "READY_FOR_REVIEW"
+            updates["last_final_job_id"] = job_id
+        else:
+            updates["last_preview_job_id"] = job_id
+        updated_proj = self._store.update_edit_project(project.model_copy(update=updates))
+
+        res_payload = result.model_dump(mode="json")
+        res_payload["edit_id"] = edit_id
+        res_payload["mode"] = mode.value
+        res_payload["edit_status"] = updated_proj.status
+        self._store.update_job(
+            job_id,
+            status="completed",
+            stage="completed",
+            progress=100,
+            result=res_payload,
+        )
+        self._store.record_usage(
+            provider="local_ffmpeg",
+            model=result.encoder_used,
+            capability="video",
+            project_id=edit_id,
+            job_id=job_id,
+            video_seconds=float(result.probe.duration),
+            cost_status="zero_local",
         )

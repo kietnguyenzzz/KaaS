@@ -57,3 +57,20 @@ def test_invalid_values_rejected(monkeypatch, var, value):
 def test_ensure_directories(settings):
     settings.ensure_directories()
     assert all(d.is_dir() for d in settings.runtime_dirs())
+
+
+def test_standard_env_names_without_prefix(monkeypatch, tmp_path):
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("VIDEO_ENCODER", "libx264")
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaTestStandardKey123")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-standard-key")
+    monkeypatch.setenv("DATABASE_URL", "sqlite:///local.db")
+    monkeypatch.setenv("ALLOWED_HOSTS", "*")
+    s = load_settings(home=tmp_path)
+    assert s.env == "test"
+    assert s.video_encoder is VideoEncoderPreference.CPU
+    assert s.gemini_api_key is not None
+    assert s.gemini_api_key.get_secret_value() == "AIzaTestStandardKey123"
+    assert s.openai_api_key is not None
+    assert s.openai_api_key.get_secret_value() == "sk-test-standard-key"
+    assert s.allowed_hosts == "*"

@@ -43,7 +43,7 @@ PROVIDER_CATALOG: dict[str, ProviderSpec] = {
             "tạo ảnh keyframe, video Omni và giọng đọc biểu cảm."
         ),
         requires_api_key=True,
-        env_var="KAYTIEE_GEMINI_API_KEY",
+        env_var="GEMINI_API_KEY",
         capabilities=("text", "image", "video", "tts"),
         models=(
             ModelOption(
@@ -89,6 +89,48 @@ PROVIDER_CATALOG: dict[str, ProviderSpec] = {
             "Giá API tùy thuộc biểu phí Google theo từng thời điểm; KaaS không tự bịa giá.",
             "Kiểm tra kết nối chỉ gọi GET /models/{model} (miễn phí), "
             "không tự sinh nội dung tốn phí.",
+        ),
+    ),
+    "openai": ProviderSpec(
+        id="openai",
+        name="OpenAI / ChatGPT API",
+        description=(
+            "BYOK cho kịch bản, storyboard, dịch phụ đề tự động và gợi ý Hook bằng "
+            "GPT-4o / GPT-4o-mini / o3-mini (dùng API key sk-... của bạn)."
+        ),
+        requires_api_key=True,
+        env_var="OPENAI_API_KEY",
+        capabilities=("text", "tts"),
+        models=(
+            ModelOption(
+                id="gpt-4o-mini",
+                label="GPT-4o Mini (Nhanh, tiết kiệm)",
+                capability="text",
+                notes="Phù hợp viết kịch bản, dịch phụ đề và gợi ý Hook nhanh.",
+            ),
+            ModelOption(
+                id="gpt-4o",
+                label="GPT-4o (Chất lượng cao)",
+                capability="text",
+                notes="Lập luận tốt, ngôn ngữ tự nhiên cho kịch bản bán hàng.",
+            ),
+            ModelOption(
+                id="o3-mini",
+                label="o3-mini (Reasoning)",
+                capability="text",
+                notes="Suy luận cấu trúc chặt chẽ.",
+            ),
+            ModelOption(
+                id="gpt-4o-mini-tts",
+                label="GPT-4o Mini TTS (Giọng đọc AI)",
+                capability="tts",
+                notes="Chuyển văn bản thành giọng đọc tự nhiên qua OpenAI API.",
+            ),
+        ),
+        limitations=(
+            "Cần API key riêng từ platform.openai.com (dạng sk-...); gói ChatGPT Plus "
+            "web không dùng chung quota API.",
+            "Hỗ trợ tự động quét danh sách model thật từ tài khoản ngay khi lưu key.",
         ),
     ),
     "local_ffmpeg": ProviderSpec(
@@ -167,6 +209,10 @@ def default_selected_models(config: Settings) -> dict[str, dict[str, str]]:
             "image": config.gemini_image_model,
             "video": config.gemini_video_model,
             "tts": config.gemini_tts_model,
+        },
+        "openai": {
+            "text": config.openai_model,
+            "tts": config.openai_tts_model,
         },
         "local_ffmpeg": {
             "video": "vector-fk-24fps",

@@ -5,6 +5,7 @@
   const PAGE_TITLES = {
     home: "Trang chủ",
     create: "Create Studio",
+    edit: "Chỉnh sửa Video (Edit)",
     projects: "Dự án",
     references: "Thư viện tham chiếu",
     assets: "Tài nguyên",
@@ -42,6 +43,15 @@
     charUploadPrimaryIdx: 0,
     providerCapChecks: {},
     credits: null,
+    edits: [],
+    editTemplates: [],
+    activeEdit: null,
+    selectedSegId: null,
+    editUndoStack: [],
+    editRedoStack: [],
+    editPlayerMode: "source",
+    editRenderJobId: null,
+    editPollTimer: null,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -265,6 +275,8 @@
         refsRes,
         profilesRes,
         creditsRes,
+        editsRes,
+        editTemplatesRes,
       ] = await Promise.all([
         apiFetch("/api/health"),
         apiFetch("/api/providers"),
@@ -278,6 +290,8 @@
         apiFetch("/api/references"),
         apiFetch("/api/style-profiles"),
         apiFetch("/api/billing/credits").catch(() => null),
+        apiFetch("/api/edits").catch(() => ({ items: [] })),
+        apiFetch("/api/edit-templates").catch(() => ({ items: [] })),
       ]);
       state.health = health;
       state.providers = providersRes.items || [];
@@ -293,11 +307,14 @@
       state.references = refsRes.items || [];
       state.styleProfiles = profilesRes.items || [];
       state.credits = creditsRes;
+      state.edits = (editsRes && editsRes.items) || [];
+      state.editTemplates = (editTemplatesRes && editTemplatesRes.items) || [];
 
       renderShellStatus();
       renderBillingPanel();
       renderHome();
       renderCreateDropdowns();
+      renderEditTab();
       renderProjects();
       renderReferencesAndProfiles();
       renderAssets();
@@ -2935,7 +2952,14 @@
         body: JSON.stringify({ api_key: raw }),
       });
       input.value = "";
-      toast(`Đã lưu API Key an toàn vào ${res.storage_backend} (${res.masked_hint || "••••"}).`, "success");
+      const discNote =
+        res.discovered_count > 0
+          ? ` Tự động tìm thấy ${res.discovered_count} model khả dụng!`
+          : "";
+      toast(
+        `Đã lưu API Key an toàn vào ${res.storage_backend} (${res.masked_hint || "••••"}).${discNote}`,
+        "success"
+      );
       await refreshAll();
     } catch (err) {
       toast(`Lưu API Key thất bại: ${err.message}`, "error");
@@ -3506,6 +3530,954 @@
     });
   }
 
+  // -------------------- Essential Video Edit (Rough-Cut Tab) --------------------
+
+  function fmtMs(ms) {
+    const safe = Math.max(0, Math.round(Number(ms) || 0));
+    const totalSec = safe / 1000;
+    const mins = Math.floor(totalSec / 60);
+    const secs = (totalSec % 60).toFixed(1).padStart(4, "0");
+    return `${String(mins).padStart(2, "0")}:${secs}`;
+  }
+
+  function cloneEditProject(proj) {
+    return JSON.parse(JSON.stringify(proj));
+  }
+
+  function pushEditUndoSnapshot() {
+    if (!state.activeEdit) return;
+    state.editUndoStack.push(cloneEditProject(state.activeEdit));
+    if (state.editUndoStack.length > 40) state.editUndoStack.shift();
+    state.editRedoStack = [];
+    updateEditUndoRedoButtons();
+  }
+
+  function updateEditUndoRedoButtons() {
+    if ($("editUndoBtn")) $("editUndoBtn").disabled = state.editUndoStack.length === 0;
+    if ($("editRedoBtn")) $("editRedoBtn").disabled = state.editRedoStack.length === 0;
+  }
+
+  function undoEdit() {
+    if (!state.editUndoStack.length || !state.activeEdit) return;
+    state.editRedoStack.push(cloneEditProject(state.activeEdit));
+    state.activeEdit = state.editUndoStack.pop();
+    renderEditWorkspace();
+    toast("Đã hoàn tác (Undo).", "info");
+  }
+
+  function redoEdit() {
+    if (!state.editRedoStack.length || !state.activeEdit) return;
+    state.editUndoStack.push(cloneEditProject(state.activeEdit));
+    state.activeEdit = state.editRedoStack.pop();
+    renderEditWorkspace();
+    toast("Đã làm lại (Redo).", "info");
+  }
+
+  function getSelectedSegment() {
+    const proj = state.activeEdit;
+    if (!proj || !proj.segments || !proj.segments.length) return null;
+    const found = proj.segments.find((s) => s.id === state.selectedSegId);
+    if (found) return found;
+    state.selectedSegId = proj.segments[0].id;
+    return proj.segments[0];
+  }
+
+  function renderEditTab() {
+    const badge = $("navBadgeEdits");
+    if (badge) {
+      badge.textContent = String(state.edits.length);
+      badge.hidden = state.edits.length === 0;
+    }
+
+    const sel = $("editProjectSelect");
+    if (sel) {
+      const curId = state.activeEdit ? state.activeEdit.id : "";
+      if (!state.edits.length) {
+        sel.innerHTML = `<option value="">— Chưa có dự án —</option>`;
+      } else {
+        sel.innerHTML = state.edits
+          .map(
+            (e) =>
+              `<option value="${esc(e.id)}" ${e.id === curId ? "selected" : ""}>${esc(e.title)} (${esc(e.status)})</option>`
+          )
+          .join("");
+      }
+      if (!state.activeEdit && state.edits.length) {
+        selectEditProject(state.edits[0].id);
+      }
+    }
+
+    const renderSel = $("editFromRenderSelect");
+    if (renderSel) {
+      const completed = (state.renders || []).filter((r) => r.status === "completed");
+      renderSel.innerHTML =
+        `<option value="">Từ video đã render...</option>` +
+        completed
+          .map(
+            (r) =>
+              `<option value="${esc(r.id)}">${esc(r.title || r.id)} (${esc(r.render_mode || "video")})</option>`
+          )
+          .join("");
+    }
+
+    const tplSel = $("editTemplateSelect");
+    if (tplSel) {
+      tplSel.innerHTML =
+        `<option value="">Bản mẫu Template (${state.editTemplates.length})...</option>` +
+        (state.editTemplates || [])
+          .map(
+            (t) =>
+              `<option value="${esc(t.id)}">${esc(t.name)} (${esc(t.framing?.aspect_ratio || "9:16")}${t.framing?.blur_background ? " · Blur" : ""})</option>`
+          )
+          .join("");
+    }
+
+    const refSel = $("editRefStyleSelect");
+    if (refSel) {
+      refSel.innerHTML =
+        `<option value="">Áp từ Tham chiếu (${(state.styleProfiles || []).length})...</option>` +
+        (state.styleProfiles || [])
+          .map((sp) => `<option value="${esc(sp.id)}">${esc(sp.name)}</option>`)
+          .join("");
+    }
+
+    renderEditWorkspace();
+  }
+
+  async function selectEditProject(editId) {
+    if (!editId) {
+      state.activeEdit = null;
+      state.selectedSegId = null;
+      state.editUndoStack = [];
+      state.editRedoStack = [];
+      renderEditWorkspace();
+      return;
+    }
+    try {
+      const proj = await apiFetch(`/api/edits/${encodeURIComponent(editId)}`);
+      state.activeEdit = proj;
+      state.selectedSegId = proj.segments && proj.segments[0] ? proj.segments[0].id : null;
+      state.editUndoStack = [];
+      state.editRedoStack = [];
+      state.editPlayerMode = "source";
+      renderEditWorkspace();
+      loadEditVideoSource();
+    } catch (err) {
+      toast(`Không tải được dự án chỉnh sửa: ${err.message}`, "error");
+    }
+  }
+
+  function loadEditVideoSource() {
+    const video = $("editVideoPlayer");
+    const proj = state.activeEdit;
+    if (!video || !proj) return;
+
+    if (state.editPlayerMode === "preview" && proj.last_preview_job_id) {
+      const url = `/api/renders/${encodeURIComponent(proj.last_preview_job_id)}/download?t=${Date.now()}`;
+      if (video.dataset.loadedSrc !== url) {
+        video.dataset.loadedSrc = url;
+        video.src = url;
+        video.playbackRate = 1.0;
+        video.volume = 1.0;
+      }
+      return;
+    }
+
+    const seg = getSelectedSegment();
+    if (!seg) return;
+    const url = `/api/edits/${encodeURIComponent(proj.id)}/source?segment_id=${encodeURIComponent(seg.id)}`;
+    if (video.dataset.loadedSrc !== url) {
+      video.dataset.loadedSrc = url;
+      video.src = url;
+      video.onloadedmetadata = () => {
+        try {
+          video.currentTime = (seg.start_ms || 0) / 1000;
+        } catch (_) {
+          // Ignore seek errors before ready.
+        }
+      };
+    }
+    video.playbackRate = Math.min(2.0, Math.max(0.5, Number(seg.speed || 1.0)));
+    const effVol = Math.min(
+      1.0,
+      Math.max(0.0, Number(seg.volume ?? 1.0) * Number(proj.audio?.clip_volume ?? 1.0))
+    );
+    video.volume = effVol;
+  }
+
+  function renderEditWorkspace() {
+    const proj = state.activeEdit;
+    const emptyEl = $("editEmptyState");
+    const wsEl = $("editWorkspace");
+    const hasProj = Boolean(proj);
+    if (emptyEl) emptyEl.hidden = hasProj;
+    if (wsEl) wsEl.hidden = !hasProj;
+
+    if ($("editSaveBtn")) $("editSaveBtn").disabled = !hasProj;
+    if ($("editApplyTemplateBtn")) $("editApplyTemplateBtn").disabled = !hasProj;
+    if ($("editSaveTemplateBtn")) $("editSaveTemplateBtn").disabled = !hasProj;
+    if ($("editApplyRefStyleBtn")) $("editApplyRefStyleBtn").disabled = !hasProj;
+    if ($("editRenderPreviewBtn")) $("editRenderPreviewBtn").disabled = !hasProj;
+    if ($("editRenderFinalBtn")) $("editRenderFinalBtn").disabled = !hasProj;
+    updateEditUndoRedoButtons();
+
+    if (!proj) {
+      if ($("editTitleInput")) $("editTitleInput").value = "";
+      if ($("editStatusPillWrap")) $("editStatusPillWrap").innerHTML = "";
+      return;
+    }
+
+    if ($("editTitleInput") && document.activeElement !== $("editTitleInput")) {
+      $("editTitleInput").value = proj.title || "";
+    }
+    if ($("editStatusPillWrap")) {
+      const normStatus = (proj.status || "draft").toLowerCase();
+      $("editStatusPillWrap").innerHTML = statusPill(normStatus);
+    }
+    if ($("editPlayPreviewBtn")) {
+      $("editPlayPreviewBtn").disabled = !proj.last_preview_job_id;
+      $("editPlayPreviewBtn").className =
+        state.editPlayerMode === "preview" ? "btn btn-sm btn-primary" : "btn btn-sm btn-secondary";
+    }
+    if ($("editPlaySourceBtn")) {
+      $("editPlaySourceBtn").className =
+        state.editPlayerMode === "source" ? "btn btn-sm btn-primary" : "btn btn-sm btn-secondary";
+    }
+
+    // Inspector: Hook & Captions
+    if ($("editHookTitleInput") && document.activeElement !== $("editHookTitleInput")) {
+      $("editHookTitleInput").value = proj.hook_title || "";
+    }
+    renderEditCaptions();
+
+    // Inspector: Audio & Frame
+    const audio = proj.audio || { clip_volume: 1, bgm_volume: 0.15, voice_volume: 1 };
+    if ($("editClipVolRange")) $("editClipVolRange").value = String(audio.clip_volume ?? 1);
+    if ($("editClipVolVal")) $("editClipVolVal").textContent = `${Number(audio.clip_volume ?? 1).toFixed(2)}x`;
+    if ($("editBgmPathInput") && document.activeElement !== $("editBgmPathInput")) {
+      $("editBgmPathInput").value = audio.bgm_path || "";
+    }
+    if ($("editBgmVolRange")) $("editBgmVolRange").value = String(audio.bgm_volume ?? 0.15);
+    if ($("editBgmVolVal")) $("editBgmVolVal").textContent = `${Number(audio.bgm_volume ?? 0.15).toFixed(2)}x`;
+    if ($("editVoicePathInput") && document.activeElement !== $("editVoicePathInput")) {
+      $("editVoicePathInput").value = audio.voice_path || "";
+    }
+    if ($("editVoiceVolRange")) $("editVoiceVolRange").value = String(audio.voice_volume ?? 1);
+    if ($("editVoiceVolVal")) $("editVoiceVolVal").textContent = `${Number(audio.voice_volume ?? 1).toFixed(2)}x`;
+
+    const framing = proj.framing || {
+      aspect_ratio: "9:16",
+      fit_mode: "fit",
+      blur_background: false,
+      logo_path: null,
+      logo_position: "top-right",
+      logo_scale: 0.14,
+      logo_opacity: 0.85,
+    };
+    if ($("editAspectSelect")) $("editAspectSelect").value = framing.aspect_ratio || "9:16";
+    if ($("editFitModeSelect")) $("editFitModeSelect").value = framing.fit_mode || "fit";
+    if ($("editBlurBgCheck")) $("editBlurBgCheck").checked = Boolean(framing.blur_background);
+    if ($("editLogoPathInput") && document.activeElement !== $("editLogoPathInput")) {
+      $("editLogoPathInput").value = framing.logo_path || "";
+    }
+    if ($("editLogoPosSelect")) $("editLogoPosSelect").value = framing.logo_position || "top-right";
+    if ($("editLogoOpacityRange")) $("editLogoOpacityRange").value = String(framing.logo_opacity ?? 0.85);
+    if ($("editLogoOpacityVal")) {
+      $("editLogoOpacityVal").textContent = `${Math.round(Number(framing.logo_opacity ?? 0.85) * 100)}%`;
+    }
+
+    renderEditTimeline();
+  }
+
+  function renderEditCaptions() {
+    const list = $("editCaptionsList");
+    const proj = state.activeEdit;
+    if (!list || !proj) return;
+    const caps = proj.captions || [];
+    if (!caps.length) {
+      list.innerHTML = `<div style="color:var(--text-muted); font-size:13px;">Chưa có dòng phụ đề nào. Bấm "+ Thêm phụ đề" để chèn.</div>`;
+      return;
+    }
+    list.innerHTML = caps
+      .map(
+        (c, idx) => `
+      <div class="edit-caption-row" data-cap-idx="${idx}">
+        <input type="number" min="0" step="100" value="${c.start_ms}" data-cap-field="start_ms" title="Bắt đầu (ms)">
+        <input type="number" min="100" step="100" value="${c.end_ms}" data-cap-field="end_ms" title="Kết thúc (ms)">
+        <input type="text" value="${esc(c.text)}" data-cap-field="text" placeholder="Nội dung phụ đề tiếng Việt...">
+        <button type="button" class="btn btn-danger btn-sm" data-cap-del="${idx}" title="Xóa dòng phụ đề">✕</button>
+      </div>`
+      )
+      .join("");
+  }
+
+  function renderEditTimeline() {
+    const strip = $("editTimelineStrip");
+    const ctrl = $("editSegmentControls");
+    const summary = $("editTimelineSummary");
+    const proj = state.activeEdit;
+    if (!strip || !proj) return;
+
+    const segs = [...(proj.segments || [])].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    proj.segments = segs;
+    const kept = segs.filter((s) => s.keep);
+    const totalMs = kept.reduce(
+      (acc, s) => acc + Math.max(1, Math.round((s.end_ms - s.start_ms) / (s.speed || 1))),
+      0
+    );
+    if (summary) {
+      summary.textContent = `${kept.length}/${segs.length} đoạn đang giữ · Tổng thời lượng dự kiến ${fmtMs(totalMs)}`;
+    }
+
+    const activeSeg = getSelectedSegment();
+    strip.innerHTML = segs
+      .map((s, idx) => {
+        const effMs = Math.max(1, Math.round((s.end_ms - s.start_ms) / (s.speed || 1)));
+        const isAct = activeSeg && s.id === activeSeg.id;
+        return `
+        <div class="edit-seg-card ${isAct ? "active" : ""} ${s.keep ? "" : "deleted"}" data-seg-select="${esc(s.id)}">
+          <div class="edit-seg-title">
+            <span>#${idx + 1} ${esc(s.label || "Đoạn")}</span>
+            <span class="pill ${s.keep ? "pill-success" : "pill-danger"}">${s.keep ? "Giữ" : "Đã xóa"}</span>
+          </div>
+          <div class="edit-seg-meta">${fmtMs(s.start_ms)} → ${fmtMs(s.end_ms)} (${fmtMs(effMs)})</div>
+          <div class="edit-seg-meta">Tốc độ ${Number(s.speed).toFixed(2)}x · Âm ${Number(s.volume).toFixed(2)}x</div>
+        </div>`;
+      })
+      .join("");
+
+    if (!ctrl || !activeSeg) {
+      if (ctrl) ctrl.hidden = true;
+      return;
+    }
+    const idx = segs.findIndex((s) => s.id === activeSeg.id);
+    const maxBound = Math.max(activeSeg.end_ms + 5000, 60000);
+    ctrl.hidden = false;
+    ctrl.innerHTML = `
+      <div class="edit-seg-btn-row">
+        <button type="button" class="btn btn-secondary btn-sm" id="editSegMoveUpBtn" ${idx <= 0 ? "disabled" : ""}>← Lên trước</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="editSegMoveDownBtn" ${idx >= segs.length - 1 ? "disabled" : ""}>Xuống sau →</button>
+        <button type="button" class="btn ${activeSeg.keep ? "btn-danger" : "btn-primary"} btn-sm" id="editSegToggleKeepBtn">
+          ${activeSeg.keep ? "Xóa mềm đoạn này" : "Khôi phục đoạn này"}
+        </button>
+      </div>
+      <div class="field">
+        <label>Bắt đầu: <strong>${fmtMs(activeSeg.start_ms)}</strong> (${activeSeg.start_ms} ms)</label>
+        <input id="editSegStartInput" type="number" min="0" step="100" value="${activeSeg.start_ms}">
+        <input id="editSegStartSlider" type="range" min="0" max="${Math.max(100, activeSeg.end_ms - 100)}" step="100" value="${activeSeg.start_ms}">
+      </div>
+      <div class="field">
+        <label>Kết thúc: <strong>${fmtMs(activeSeg.end_ms)}</strong> (${activeSeg.end_ms} ms)</label>
+        <input id="editSegEndInput" type="number" min="${activeSeg.start_ms + 100}" step="100" value="${activeSeg.end_ms}">
+        <input id="editSegEndSlider" type="range" min="${activeSeg.start_ms + 100}" max="${maxBound}" step="100" value="${activeSeg.end_ms}">
+      </div>
+      <div class="field">
+        <label>Tốc độ (Speed): <strong>${Number(activeSeg.speed).toFixed(2)}x</strong></label>
+        <input id="editSegSpeedRange" type="range" min="0.5" max="2" step="0.05" value="${activeSeg.speed}">
+      </div>
+      <div class="field">
+        <label>Âm lượng đoạn (Volume): <strong>${Number(activeSeg.volume).toFixed(2)}x</strong></label>
+        <input id="editSegVolRange" type="range" min="0" max="2" step="0.05" value="${activeSeg.volume}">
+      </div>
+    `;
+
+    $("editSegMoveUpBtn").addEventListener("click", () => moveActiveSegment(-1));
+    $("editSegMoveDownBtn").addEventListener("click", () => moveActiveSegment(1));
+    $("editSegToggleKeepBtn").addEventListener("click", () => {
+      pushEditUndoSnapshot();
+      activeSeg.keep = !activeSeg.keep;
+      renderEditTimeline();
+    });
+
+    const updateStart = (val) => {
+      const next = Math.max(0, Math.min(activeSeg.end_ms - 100, Math.round(Number(val) || 0)));
+      pushEditUndoSnapshot();
+      activeSeg.start_ms = next;
+      renderEditTimeline();
+    };
+    const updateEnd = (val) => {
+      const next = Math.max(activeSeg.start_ms + 100, Math.round(Number(val) || activeSeg.start_ms + 100));
+      pushEditUndoSnapshot();
+      activeSeg.end_ms = next;
+      renderEditTimeline();
+    };
+    $("editSegStartInput").addEventListener("change", (e) => updateStart(e.target.value));
+    $("editSegStartSlider").addEventListener("change", (e) => updateStart(e.target.value));
+    $("editSegEndInput").addEventListener("change", (e) => updateEnd(e.target.value));
+    $("editSegEndSlider").addEventListener("change", (e) => updateEnd(e.target.value));
+    $("editSegSpeedRange").addEventListener("change", (e) => {
+      pushEditUndoSnapshot();
+      activeSeg.speed = Number(e.target.value);
+      loadEditVideoSource();
+      renderEditTimeline();
+    });
+    $("editSegVolRange").addEventListener("change", (e) => {
+      pushEditUndoSnapshot();
+      activeSeg.volume = Number(e.target.value);
+      loadEditVideoSource();
+      renderEditTimeline();
+    });
+  }
+
+  function moveActiveSegment(dir) {
+    const proj = state.activeEdit;
+    const seg = getSelectedSegment();
+    if (!proj || !seg) return;
+    const idx = proj.segments.findIndex((s) => s.id === seg.id);
+    const target = idx + dir;
+    if (target < 0 || target >= proj.segments.length) return;
+    pushEditUndoSnapshot();
+    const tmp = proj.segments[idx];
+    proj.segments[idx] = proj.segments[target];
+    proj.segments[target] = tmp;
+    proj.segments.forEach((s, i) => {
+      s.order = i;
+    });
+    renderEditTimeline();
+  }
+
+  function splitActiveSegmentAtPlayhead() {
+    const proj = state.activeEdit;
+    const seg = getSelectedSegment();
+    const video = $("editVideoPlayer");
+    if (!proj || !seg || !video) return;
+    const splitMs = Math.round((video.currentTime || 0) * 1000);
+    if (!(seg.start_ms < splitMs && splitMs < seg.end_ms)) {
+      toast(
+        `Hãy tua video vào giữa đoạn (${fmtMs(seg.start_ms)} – ${fmtMs(seg.end_ms)}) để tách.`,
+        "error"
+      );
+      return;
+    }
+    pushEditUndoSnapshot();
+    const idx = proj.segments.findIndex((s) => s.id === seg.id);
+    const left = { ...seg, end_ms: splitMs, label: seg.label ? `${seg.label} (1)` : "Đoạn (1)" };
+    const right = {
+      ...seg,
+      id: `seg_${Math.random().toString(16).slice(2, 10)}`,
+      start_ms: splitMs,
+      label: seg.label ? `${seg.label} (2)` : "Đoạn (2)",
+    };
+    proj.segments.splice(idx, 1, left, right);
+    proj.segments.forEach((s, i) => {
+      s.order = i;
+    });
+    state.selectedSegId = right.id;
+    renderEditTimeline();
+    toast(`Đã tách đoạn tại ${fmtMs(splitMs)}!`, "success");
+  }
+
+  async function saveActiveEditProject(silent = false) {
+    const proj = state.activeEdit;
+    if (!proj) return null;
+    const payload = {
+      title: ($("editTitleInput")?.value || proj.title || "Dự án chỉnh sửa").trim(),
+      segments: proj.segments,
+      hook_title: proj.hook_title || "",
+      captions: proj.captions || [],
+      audio: proj.audio || { clip_volume: 1, bgm_volume: 0.15, voice_volume: 1 },
+      framing: proj.framing || { aspect_ratio: "9:16", fit_mode: "fit" },
+    };
+    const saved = await apiFetch(`/api/edits/${encodeURIComponent(proj.id)}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    });
+    state.activeEdit = saved;
+    const listIdx = state.edits.findIndex((e) => e.id === saved.id);
+    if (listIdx >= 0) state.edits[listIdx] = saved;
+    renderEditWorkspace();
+    if (!silent) toast("Đã lưu dự án chỉnh sửa!", "success");
+    return saved;
+  }
+
+  async function triggerEditRender(mode) {
+    if (!state.activeEdit) return;
+    try {
+      await saveActiveEditProject(true);
+      const res = await apiFetch(`/api/edits/${encodeURIComponent(state.activeEdit.id)}/render`, {
+        method: "POST",
+        body: JSON.stringify({ mode }),
+      });
+      state.editRenderJobId = res.job_id || res.id;
+      toast(
+        mode === "preview"
+          ? "Đã đưa bản Preview (540p) vào hàng đợi render..."
+          : "Đã đưa bản Export Final (1080p) vào hàng đợi render...",
+        "info"
+      );
+      pollEditRenderStatus(state.editRenderJobId, mode);
+    } catch (err) {
+      toast(`Không thể render: ${err.message}`, "error");
+    }
+  }
+
+  function pollEditRenderStatus(jobId, mode) {
+    if (state.editPollTimer) window.clearInterval(state.editPollTimer);
+    const box = $("editRenderStatusBox");
+    if (box) {
+      box.hidden = false;
+      box.innerHTML = `<span>Đang render ${mode === "preview" ? "Preview 540p" : "Final 1080p"} (job <code>${esc(jobId)}</code>)...</span>`;
+    }
+    const tick = async () => {
+      try {
+        const job = await apiFetch(`/api/renders/${encodeURIComponent(jobId)}`);
+        if (box) {
+          box.hidden = false;
+          if (job.status === "completed") {
+            const dl = job.download_url || `/api/renders/${encodeURIComponent(jobId)}/download`;
+            box.innerHTML = `
+              <span><strong>Hoàn tất!</strong> (${esc(job.render_mode || mode)}) — ${
+                mode === "final" ? "Đã chuyển sang <strong>READY_FOR_REVIEW</strong>." : "Sẵn sàng xem trước."
+              }</span>
+              <span style="display:flex; gap:8px;">
+                <a class="btn btn-secondary btn-sm" href="${esc(dl)}?download=true">Tải MP4</a>
+              </span>`;
+            window.clearInterval(state.editPollTimer);
+            state.editPollTimer = null;
+            if (state.activeEdit) {
+              const refreshed = await apiFetch(
+                `/api/edits/${encodeURIComponent(state.activeEdit.id)}`
+              );
+              state.activeEdit = refreshed;
+              if (mode === "preview") {
+                state.editPlayerMode = "preview";
+                loadEditVideoSource();
+              }
+              renderEditWorkspace();
+            }
+            await refreshAll();
+          } else if (job.status === "failed" || job.status === "cancelled") {
+            box.innerHTML = `<span style="color:var(--danger);">Render thất bại: ${esc(job.error || job.status)}</span>`;
+            window.clearInterval(state.editPollTimer);
+            state.editPollTimer = null;
+          } else {
+            box.innerHTML = `<span>Đang xử lý: <strong>${esc(job.stage || job.status)}</strong> (${job.progress || 0}%)...</span>`;
+          }
+        }
+      } catch (_) {
+        // Ignore transient poll error.
+      }
+    };
+    tick();
+    state.editPollTimer = window.setInterval(tick, 1500);
+  }
+
+  function bindEditEvents() {
+    $("editProjectSelect")?.addEventListener("change", (e) => selectEditProject(e.target.value));
+    $("editTitleInput")?.addEventListener("input", (e) => {
+      if (state.activeEdit) state.activeEdit.title = e.target.value;
+    });
+
+    const triggerUpload = () => $("editUploadInput")?.click();
+    $("editUploadBtn")?.addEventListener("click", triggerUpload);
+    $("editEmptyUploadBtn")?.addEventListener("click", triggerUpload);
+    $("editUploadInput")?.addEventListener("change", async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      const fd = new FormData();
+      fd.append("file", file);
+      fd.append("title", `Edit · ${file.name.replace(/\.[^.]+$/, "")}`);
+      try {
+        toast("Đang tải video lên workspace...", "info");
+        const resp = await fetch("/api/edits/upload", { method: "POST", body: fd });
+        if (!resp.ok) {
+          const err = await resp.json().catch(() => ({}));
+          throw new Error(err.detail || `HTTP ${resp.status}`);
+        }
+        const created = await resp.json();
+        state.edits.unshift(created);
+        await selectEditProject(created.id);
+        renderEditTab();
+        toast("Đã tạo dự án chỉnh sửa từ video tải lên!", "success");
+      } catch (err) {
+        toast(`Tải video thất bại: ${err.message}`, "error");
+      } finally {
+        e.target.value = "";
+      }
+    });
+
+    $("editCreateFromRenderBtn")?.addEventListener("click", async () => {
+      const jobId = $("editFromRenderSelect")?.value;
+      if (!jobId) {
+        toast("Hãy chọn một video đã render trước.", "error");
+        return;
+      }
+      try {
+        const created = await apiFetch("/api/edits", {
+          method: "POST",
+          body: JSON.stringify({ source_render_job_id: jobId }),
+        });
+        state.edits.unshift(created);
+        await selectEditProject(created.id);
+        renderEditTab();
+        toast("Đã mở video vào trình chỉnh sửa!", "success");
+      } catch (err) {
+        toast(`Không tạo được dự án: ${err.message}`, "error");
+      }
+    });
+
+    $("editUndoBtn")?.addEventListener("click", undoEdit);
+    $("editRedoBtn")?.addEventListener("click", redoEdit);
+    $("editSaveBtn")?.addEventListener("click", async () => {
+      try {
+        await saveActiveEditProject(false);
+      } catch (err) {
+        toast(`Lưu thất bại: ${err.message}`, "error");
+      }
+    });
+    $("editRenderPreviewBtn")?.addEventListener("click", () => triggerEditRender("preview"));
+    $("editRenderFinalBtn")?.addEventListener("click", () => triggerEditRender("final"));
+
+    $("editPlaySourceBtn")?.addEventListener("click", () => {
+      state.editPlayerMode = "source";
+      renderEditWorkspace();
+      loadEditVideoSource();
+    });
+    $("editPlayPreviewBtn")?.addEventListener("click", () => {
+      state.editPlayerMode = "preview";
+      renderEditWorkspace();
+      loadEditVideoSource();
+    });
+
+    const video = $("editVideoPlayer");
+    if (video) {
+      video.addEventListener("timeupdate", () => {
+        const curMs = Math.round((video.currentTime || 0) * 1000);
+        const durMs = Math.round((video.duration || 0) * 1000);
+        if ($("editTimeReadout")) {
+          $("editTimeReadout").textContent = `${fmtMs(curMs)} / ${fmtMs(durMs)}`;
+        }
+        if (state.editPlayerMode === "source" && state.activeEdit) {
+          const seg = getSelectedSegment();
+          if (seg && curMs >= seg.end_ms && !video.paused) {
+            video.pause();
+          }
+        }
+      });
+    }
+
+    $("editSetInBtn")?.addEventListener("click", () => {
+      const seg = getSelectedSegment();
+      if (!seg || !video) return;
+      const ms = Math.round((video.currentTime || 0) * 1000);
+      if (ms >= seg.end_ms - 100) {
+        toast("Điểm đầu phải nhỏ hơn điểm cuối.", "error");
+        return;
+      }
+      pushEditUndoSnapshot();
+      seg.start_ms = Math.max(0, ms);
+      renderEditTimeline();
+    });
+
+    $("editSetOutBtn")?.addEventListener("click", () => {
+      const seg = getSelectedSegment();
+      if (!seg || !video) return;
+      const ms = Math.round((video.currentTime || 0) * 1000);
+      if (ms <= seg.start_ms + 100) {
+        toast("Điểm cuối phải lớn hơn điểm đầu.", "error");
+        return;
+      }
+      pushEditUndoSnapshot();
+      seg.end_ms = ms;
+      renderEditTimeline();
+    });
+
+    $("editSplitPlayheadBtn")?.addEventListener("click", splitActiveSegmentAtPlayhead);
+
+    qsa("[data-edit-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const tab = btn.dataset.editTab;
+        qsa("[data-edit-tab]").forEach((b) => b.classList.toggle("active", b === btn));
+        if ($("editPaneCaptions")) $("editPaneCaptions").hidden = tab !== "captions";
+        if ($("editPaneAudio")) $("editPaneAudio").hidden = tab !== "audio";
+      });
+    });
+
+    $("editHookTitleInput")?.addEventListener("change", (e) => {
+      if (!state.activeEdit) return;
+      pushEditUndoSnapshot();
+      state.activeEdit.hook_title = e.target.value;
+    });
+
+    $("editAddCaptionBtn")?.addEventListener("click", () => {
+      if (!state.activeEdit) return;
+      pushEditUndoSnapshot();
+      const curMs = Math.round(((video && video.currentTime) || 0) * 1000);
+      state.activeEdit.captions = state.activeEdit.captions || [];
+      state.activeEdit.captions.push({
+        id: `cap_${Math.random().toString(16).slice(2, 10)}`,
+        start_ms: curMs,
+        end_ms: curMs + 2000,
+        text: "Nội dung phụ đề...",
+      });
+      renderEditCaptions();
+    });
+
+    $("editCaptionsList")?.addEventListener("change", (e) => {
+      const row = e.target.closest("[data-cap-idx]");
+      if (!row || !state.activeEdit) return;
+      const idx = Number(row.dataset.capIdx);
+      const field = e.target.dataset.capField;
+      if (!field || !state.activeEdit.captions[idx]) return;
+      pushEditUndoSnapshot();
+      if (field === "start_ms" || field === "end_ms") {
+        state.activeEdit.captions[idx][field] = Math.max(0, Math.round(Number(e.target.value) || 0));
+      } else {
+        state.activeEdit.captions[idx][field] = e.target.value;
+      }
+    });
+
+    $("editCaptionsList")?.addEventListener("click", (e) => {
+      const del = e.target.closest("[data-cap-del]");
+      if (!del || !state.activeEdit) return;
+      pushEditUndoSnapshot();
+      state.activeEdit.captions.splice(Number(del.dataset.capDel), 1);
+      renderEditCaptions();
+    });
+
+    $("editClipVolRange")?.addEventListener("input", (e) => {
+      if (!state.activeEdit) return;
+      state.activeEdit.audio.clip_volume = Number(e.target.value);
+      if ($("editClipVolVal")) $("editClipVolVal").textContent = `${Number(e.target.value).toFixed(2)}x`;
+      loadEditVideoSource();
+    });
+    $("editBgmVolRange")?.addEventListener("input", (e) => {
+      if (!state.activeEdit) return;
+      state.activeEdit.audio.bgm_volume = Number(e.target.value);
+      if ($("editBgmVolVal")) $("editBgmVolVal").textContent = `${Number(e.target.value).toFixed(2)}x`;
+    });
+    $("editVoiceVolRange")?.addEventListener("input", (e) => {
+      if (!state.activeEdit) return;
+      state.activeEdit.audio.voice_volume = Number(e.target.value);
+      if ($("editVoiceVolVal")) $("editVoiceVolVal").textContent = `${Number(e.target.value).toFixed(2)}x`;
+    });
+    $("editBgmPathInput")?.addEventListener("change", (e) => {
+      if (!state.activeEdit) return;
+      pushEditUndoSnapshot();
+      state.activeEdit.audio.bgm_path = e.target.value.trim() || null;
+    });
+    $("editVoicePathInput")?.addEventListener("change", (e) => {
+      if (!state.activeEdit) return;
+      pushEditUndoSnapshot();
+      state.activeEdit.audio.voice_path = e.target.value.trim() || null;
+    });
+    $("editAspectSelect")?.addEventListener("change", (e) => {
+      if (!state.activeEdit) return;
+      pushEditUndoSnapshot();
+      state.activeEdit.framing.aspect_ratio = e.target.value;
+    });
+    $("editFitModeSelect")?.addEventListener("change", (e) => {
+      if (!state.activeEdit) return;
+      pushEditUndoSnapshot();
+      state.activeEdit.framing.fit_mode = e.target.value;
+    });
+    $("editBlurBgCheck")?.addEventListener("change", (e) => {
+      if (!state.activeEdit) return;
+      pushEditUndoSnapshot();
+      state.activeEdit.framing.blur_background = Boolean(e.target.checked);
+    });
+    $("editLogoPathInput")?.addEventListener("change", (e) => {
+      if (!state.activeEdit) return;
+      pushEditUndoSnapshot();
+      state.activeEdit.framing.logo_path = e.target.value.trim() || null;
+    });
+    $("editLogoPosSelect")?.addEventListener("change", (e) => {
+      if (!state.activeEdit) return;
+      pushEditUndoSnapshot();
+      state.activeEdit.framing.logo_position = e.target.value;
+    });
+    $("editLogoOpacityRange")?.addEventListener("input", (e) => {
+      if (!state.activeEdit) return;
+      state.activeEdit.framing.logo_opacity = Number(e.target.value);
+      if ($("editLogoOpacityVal")) {
+        $("editLogoOpacityVal").textContent = `${Math.round(Number(e.target.value) * 100)}%`;
+      }
+    });
+
+    $("editSaveTemplateBtn")?.addEventListener("click", () => {
+      const proj = state.activeEdit;
+      if (!proj) return;
+      openModal(
+        "Lưu Bản mẫu Render Template",
+        `<form id="saveEditTplForm" class="form-grid">
+          <div class="field field-full">
+            <label for="saveEditTplName">Tên bản mẫu *</label>
+            <input id="saveEditTplName" type="text" required value="${esc(`${proj.title} Template`)}">
+          </div>
+          <div class="field field-full" style="flex-direction:row; justify-content:flex-end; gap:8px;">
+            <button class="btn btn-secondary" type="button" id="cancelSaveTplBtn">Hủy</button>
+            <button class="btn btn-primary" type="submit">Lưu Template</button>
+          </div>
+        </form>`
+      );
+      $("cancelSaveTplBtn")?.addEventListener("click", closeModal);
+      $("saveEditTplForm")?.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const name = ($("saveEditTplName")?.value || "").trim();
+        if (!name) return;
+        try {
+          await apiFetch("/api/edit-templates", {
+            method: "POST",
+            body: JSON.stringify({
+              name,
+              framing: proj.framing,
+              audio: proj.audio,
+              hook_title_default: proj.hook_title || "",
+            }),
+          });
+          closeModal();
+          toast(`Đã lưu bản mẫu '${name}'!`, "success");
+          await refreshAll();
+        } catch (err) {
+          toast(`Lưu Template thất bại: ${err.message}`, "error");
+        }
+      });
+    });
+
+    $("editApplyTemplateBtn")?.addEventListener("click", () => {
+      const proj = state.activeEdit;
+      const tplId = $("editTemplateSelect")?.value;
+      const tpl = (state.editTemplates || []).find((t) => t.id === tplId);
+      if (!proj || !tpl) {
+        toast("Hãy chọn một Bản mẫu Template trước.", "error");
+        return;
+      }
+      pushEditUndoSnapshot();
+      proj.framing = cloneEditProject(tpl.framing);
+      proj.audio = cloneEditProject(tpl.audio);
+      if (!proj.hook_title && tpl.hook_title_default) {
+        proj.hook_title = tpl.hook_title_default;
+      }
+      renderEditWorkspace();
+      toast(`Đã áp dụng Template '${tpl.name}'!`, "success");
+    });
+
+    $("editApplyRefStyleBtn")?.addEventListener("click", () => {
+      const proj = state.activeEdit;
+      const spId = $("editRefStyleSelect")?.value;
+      const sp = (state.styleProfiles || []).find((p) => p.id === spId);
+      if (!proj || !sp) {
+        toast("Hãy chọn một Style Profile tham chiếu trước.", "error");
+        return;
+      }
+      const rt = sp.render_template || {};
+      pushEditUndoSnapshot();
+      if (rt.aspect_ratio) proj.framing.aspect_ratio = rt.aspect_ratio;
+      if (rt.fit_mode) proj.framing.fit_mode = rt.fit_mode;
+      if (typeof rt.blur_background === "boolean") {
+        proj.framing.blur_background = rt.blur_background;
+      }
+      if (typeof rt.bgm_volume === "number") proj.audio.bgm_volume = rt.bgm_volume;
+      if (!proj.hook_title && rt.hook_title_suggestion) {
+        proj.hook_title = rt.hook_title_suggestion;
+      }
+      renderEditWorkspace();
+      toast(`Đã áp cấu hình mẫu từ tham chiếu '${sp.name}'!`, "success");
+    });
+
+    $("editAutoCaptionBtn")?.addEventListener("click", () => {
+      const proj = state.activeEdit;
+      if (!proj) return;
+      openModal(
+        "AI Tạo / Dịch Phụ đề & Tiêu đề Hook",
+        `<form id="autoCaptionForm" class="form-grid">
+          <div class="field field-full">
+            <label for="autoCaptionHint">Gợi ý chủ đề hoặc yêu cầu dịch (tùy chọn)</label>
+            <input id="autoCaptionHint" type="text" placeholder="VD: Dịch sang tiếng Việt tự nhiên, nhấn mạnh ưu đãi...">
+          </div>
+          <div class="field field-full" style="flex-direction:row; justify-content:flex-end; gap:8px;">
+            <button class="btn btn-secondary" type="button" id="cancelAutoCapBtn">Hủy</button>
+            <button class="btn btn-primary" type="submit">✨ Tạo phụ đề ngay</button>
+          </div>
+        </form>`
+      );
+      $("cancelAutoCapBtn")?.addEventListener("click", closeModal);
+      $("autoCaptionForm")?.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const hint = ($("autoCaptionHint")?.value || "").trim();
+        closeModal();
+        try {
+          await saveActiveEditProject(true);
+          toast("AI đang tạo/dịch phụ đề & Hook...", "info");
+          const updated = await apiFetch(
+            `/api/edits/${encodeURIComponent(proj.id)}/auto-captions`,
+            {
+              method: "POST",
+              body: JSON.stringify({ topic_hint: hint, target_language: "vi" }),
+            }
+          );
+          pushEditUndoSnapshot();
+          state.activeEdit = updated;
+          renderEditWorkspace();
+          toast("AI đã cập nhật phụ đề & tiêu đề Hook!", "success");
+        } catch (err) {
+          toast(`AI tạo phụ đề thất bại: ${err.message}`, "error");
+        }
+      });
+    });
+
+    $("editBatchRenderBtn")?.addEventListener("click", () => {
+      if (!state.edits.length) {
+        toast("Chưa có dự án Edit nào để Batch Render.", "error");
+        return;
+      }
+      const tplId = $("editTemplateSelect")?.value || null;
+      openModal(
+        "Xác nhận Batch Render hàng loạt",
+        `<p>Đưa toàn bộ <strong>${state.edits.length} dự án Edit</strong> vào hàng đợi Export Final (1080p)${
+          tplId ? " kèm áp dụng <strong>Template đang chọn</strong>" : ""
+        }?</p>
+         <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:16px;">
+           <button class="btn btn-secondary" type="button" id="cancelBatchBtn">Hủy</button>
+           <button class="btn btn-primary" type="button" id="confirmBatchBtn">Chạy Batch Render</button>
+         </div>`
+      );
+      $("cancelBatchBtn")?.addEventListener("click", closeModal);
+      $("confirmBatchBtn")?.addEventListener("click", async () => {
+        closeModal();
+        try {
+          const res = await apiFetch("/api/edits/batch-render", {
+            method: "POST",
+            body: JSON.stringify({
+              edit_ids: state.edits.map((e) => e.id),
+              template_id: tplId,
+              mode: "final",
+            }),
+          });
+          toast(`Đã đưa ${res.count} video vào hàng đợi Batch Render!`, "success");
+          await refreshAll();
+        } catch (err) {
+          toast(`Batch Render thất bại: ${err.message}`, "error");
+        }
+      });
+    });
+
+    $("editTimelineStrip")?.addEventListener("click", (e) => {
+      const card = e.target.closest("[data-seg-select]");
+      if (!card) return;
+      state.selectedSegId = card.dataset.segSelect;
+      state.editPlayerMode = "source";
+      renderEditTimeline();
+      loadEditVideoSource();
+    });
+
+    document.addEventListener("keydown", (e) => {
+      if (state.currentView !== "edit" || !state.activeEdit) return;
+      const tag = (e.target && e.target.tagName) || "";
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !e.shiftKey) {
+        e.preventDefault();
+        undoEdit();
+      } else if (
+        (e.ctrlKey || e.metaKey) &&
+        (e.key.toLowerCase() === "y" || (e.shiftKey && e.key.toLowerCase() === "z"))
+      ) {
+        e.preventDefault();
+        redoEdit();
+      }
+    });
+  }
+
   // -------------------- Boot --------------------
 
   async function boot() {
@@ -3513,6 +4485,7 @@
     initTheme();
     updateGreeting();
     bindEvents();
+    bindEditEvents();
     updateStoryCharCount();
     const initialHash = window.location.hash.replace(/^#/, "") || "home";
     navigate(initialHash);

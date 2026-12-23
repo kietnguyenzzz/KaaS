@@ -6,11 +6,15 @@ FFmpeg scene cuts) from creative interpretation. Never claims to fine-tune or tr
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
+
+from pydantic import SecretStr
 
 from kaytiee.core.errors import VideoInputError
 from kaytiee.modules.reference.schemas import (
@@ -19,6 +23,7 @@ from kaytiee.modules.reference.schemas import (
     ReferenceVideoRecord,
     StyleProfile,
 )
+from kaytiee.providers.ai.gemini import HttpTransport, _default_urllib_transport
 from kaytiee.services.environment import Runner, run_command
 
 _SCDET_TIME_RE = re.compile(r"lavfi\.scd\.time:\s*([0-9]+(?:\.[0-9]+)?)")
@@ -446,5 +451,123 @@ def build_style_profile_from_record(
         recommended_aspect_ratio=meta.aspect_ratio,
         recommended_fps=max(12, min(60, round(meta.fps))),
         recommended_video_style=rec_style,
+        render_template={
+            "aspect_ratio": meta.aspect_ratio
+            if meta.aspect_ratio in {"9:16", "16:9", "1:1"}
+            else "9:16",
+            "fit_mode": "fit",
+            "blur_background": meta.aspect_ratio == "16:9",
+            "bgm_volume": 0.15,
+            "recommended_speed": 1.1 if record.pacing_label == "fast" else 1.0,
+            "lighting_mood": record.lighting_mood,
+            "color_palette": record.color_palette[:4],
+        },
         reusable_prompt_instructions=reusable_prompt,
+    )
+
+
+def enrich_style_profile_with_gemini_vision(
+    profile: StyleProfile,
+    contact_sheet_path: Path | None,
+    *,
+    api_key: SecretStr | None,
+    model: str = "gemini-2.5-flash",
+    base_url: str = "https://generativelanguage.googleapis.com/v1",
+    timeout_seconds: float = 25.0,
+    transport: HttpTransport = _default_urllib_transport,
+) -> StyleProfile:
+    """Optionally enrich a `StyleProfile` by sending its contact sheet to Gemini Vision.
+
+    Falls back gracefully to the existing offline technical profile if no key is configured
+    or if the remote API call fails.
+    """
+    if api_key is None or not api_key.get_secret_value().strip():
+        return profile
+    if contact_sheet_path is None or not contact_sheet_path.is_file():
+        return profile
+
+    raw_bytes = contact_sheet_path.read_bytes()
+    if not raw_bytes or len(raw_bytes) > 6 * 1024 * 1024:
+        return profile
+
+    b64_img = base64.b64encode(raw_bytes).decode("ascii")
+    prompt = (
+        "Bạn là đạo diễn dựng video ngắn chuyên nghiệp. Hãy quan sát lưới ảnh contact sheet "
+        "từ video tham chiếu này và trả về DUY NHẤT một JSON object hợp lệ với các khóa:\n"
+        "- visual_direction (string, tiếng Việt, mô tả bố cục & phong cách hình ảnh)\n"
+        "- lighting_direction (string, tiếng Việt)\n"
+        "- camera_language (string, tiếng Việt)\n"
+        "- subtitle_design (string, tiếng Việt, vị trí/kiểu chữ nếu thấy)\n"
+        "- hook_title_suggestion (string, tiếng Việt, gợi ý mẫu hook ngắn)\n"
+        "- blur_background (boolean, true nếu video dùng nền mờ blur)\n"
+        "- fit_mode ('fit' hoặc 'fill')\n"
+        "Không sao chép tên thương hiệu hay nội dung bản quyền."
+    )
+    payload = {
+        "contents": [
+            {
+                "role": "user",
+                "parts": [
+                    {"text": prompt},
+                    {"inline_data": {"mime_type": "image/jpeg", "data": b64_img}},
+                ],
+            }
+        ],
+        "generationConfig": {"temperature": 0.3},
+    }
+    clean_model = model.removeprefix("models/")
+    url = f"{base_url.rstrip('/')}/models/{clean_model}:generateContent"
+    headers = {
+        "Content-Type": "application/json",
+        "x-goog-api-key": api_key.get_secret_value().strip(),
+    }
+    try:
+        status, body = transport(
+            url, json.dumps(payload, ensure_ascii=False).encode("utf-8"), headers, timeout_seconds
+        )
+        if status >= 400:
+            return profile
+        resp = json.loads(body)
+        parts = resp["candidates"][0]["content"]["parts"]
+        text = "".join(str(p.get("text") or "") for p in parts).strip()
+        if text.startswith("```"):
+            text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.IGNORECASE | re.DOTALL)
+        parsed: dict[str, Any] = json.loads(text)
+        if not isinstance(parsed, dict):
+            return profile
+    except Exception:
+        return profile
+
+    merged_tpl = dict(profile.render_template)
+    if isinstance(parsed.get("blur_background"), bool):
+        merged_tpl["blur_background"] = parsed["blur_background"]
+    if parsed.get("fit_mode") in {"fit", "fill"}:
+        merged_tpl["fit_mode"] = parsed["fit_mode"]
+    if parsed.get("hook_title_suggestion"):
+        merged_tpl["hook_title_suggestion"] = str(parsed["hook_title_suggestion"])[:160]
+
+    visual_dir = str(parsed.get("visual_direction") or profile.visual_direction)[:600]
+    lighting_dir = str(parsed.get("lighting_direction") or profile.lighting_direction)[:600]
+    camera_lang = str(parsed.get("camera_language") or profile.camera_language)[:600]
+    subtitle_des = str(parsed.get("subtitle_design") or profile.subtitle_design)[:400]
+    reusable_prompt = (
+        f"[STYLE PROFILE — GEMINI VISION + FFMPEG ANALYSIS]\n"
+        f"- Visual: {visual_dir}\n"
+        f"- Lighting: {lighting_dir}\n"
+        f"- Camera: {camera_lang}\n"
+        f"- Subtitles: {subtitle_des}\n"
+        f"- Pacing: {profile.scene_pacing}\n"
+        f"- Originality Rule: Sáng tạo nội dung gốc theo đúng bố cục và nhịp dựng tham chiếu."
+    )
+    return profile.model_copy(
+        update={
+            "analysis_mode": "gemini_assisted",
+            "visual_direction": visual_dir,
+            "lighting_direction": lighting_dir,
+            "camera_language": camera_lang,
+            "subtitle_design": subtitle_des,
+            "render_template": merged_tpl,
+            "reusable_prompt_instructions": reusable_prompt[:2500],
+            "updated_at": datetime.now(UTC),
+        }
     )
